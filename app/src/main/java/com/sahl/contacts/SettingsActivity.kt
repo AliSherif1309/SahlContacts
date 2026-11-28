@@ -52,9 +52,34 @@ class SettingsActivity : SahlActivity() {
             text = getString(R.string.duplicates); typeface = font
             setOnClickListener { startActivity(Intent(this@SettingsActivity, DuplicatesActivity::class.java)) }
         })
+        val trashCount = TrashStore.list(this).size
+        tools.addView(Button(this).apply {
+            text = getString(R.string.trash) + if (trashCount > 0) " ($trashCount)" else ""; typeface = font
+            setOnClickListener { startActivity(Intent(this@SettingsActivity, TrashActivity::class.java)) }
+        })
+
+        // Favorites widget tap action
+        choice(R.string.widget_tap_action, listOf(
+            "call" to getString(R.string.widget_call),
+            "whatsapp" to getString(R.string.widget_whatsapp),
+            "card" to getString(R.string.widget_card)
+        ), "widget_action", defaultVal = "call", restart = false) { FavWidget.refresh(this) }
 
         val bk = card(R.string.backup)
         bk.addView(text(getString(R.string.backup_hint), 12f, col(R.color.sub)))
+        bk.addView(Switch(this).apply {
+            text = getString(R.string.auto_backup); typeface = font; setTextColor(col(R.color.text))
+            isChecked = AutoBackup.enabled(this@SettingsActivity)
+            setOnCheckedChangeListener { _, on ->
+                p.edit().putBoolean("auto_backup_on", on).apply()
+                if (on && AutoBackup.treeUri(this@SettingsActivity) == null) pickBackupFolder()
+            }
+        })
+        bk.addView(Button(this).apply {
+            text = getString(if (AutoBackup.treeUri(this@SettingsActivity) != null) R.string.backup_folder_set else R.string.choose_backup_folder)
+            typeface = font
+            setOnClickListener { pickBackupFolder() }
+        })
         bk.addView(Button(this).apply {
             text = getString(R.string.export_vcf); typeface = font
             setOnClickListener {
@@ -97,6 +122,16 @@ class SettingsActivity : SahlActivity() {
                 startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             } catch (e: Exception) { toast(R.string.save_failed) }
+            return
+        }
+        if (req == 32) {
+            try {
+                contentResolver.takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                Sahl.prefs(this).edit().putString("auto_backup_uri", uri.toString()).putBoolean("auto_backup_on", true).apply()
+                toast(R.string.backup_folder_set)
+                AutoBackup.runIfDue(this)
+            } catch (e: Exception) { }
             return
         }
         if (req != 30) return
@@ -150,10 +185,18 @@ class SettingsActivity : SahlActivity() {
         return c
     }
 
-    private fun choice(title: Int, options: List<Pair<String, String>>, key: String) {
+    private fun pickBackupFolder() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 32)
+        } catch (e: Exception) { }
+    }
+
+    private fun choice(title: Int, options: List<Pair<String, String>>, key: String,
+                       defaultVal: String = "system", restart: Boolean = true, onPick: () -> Unit = {}) {
         val c = card(title)
         val p = Sahl.prefs(this)
-        val cur = p.getString(key, "system")
+        val cur = p.getString(key, defaultVal)
         val group = RadioGroup(this)
         options.forEachIndexed { i, (value, label) ->
             group.addView(RadioButton(this).apply {
@@ -163,11 +206,13 @@ class SettingsActivity : SahlActivity() {
         }
         group.setOnCheckedChangeListener { _, checkedId ->
             val v = options[checkedId - 1000].first
-            if (v == p.getString(key, "system")) return@setOnCheckedChangeListener
+            if (v == p.getString(key, defaultVal)) return@setOnCheckedChangeListener
             p.edit().putString(key, v).commit()
-            // Restart so the new language / theme applies everywhere
-            finishAffinity()
-            startActivity(Intent(this, MainActivity::class.java))
+            onPick()
+            if (restart) {
+                finishAffinity()
+                startActivity(Intent(this, MainActivity::class.java))
+            }
         }
         c.addView(group)
     }

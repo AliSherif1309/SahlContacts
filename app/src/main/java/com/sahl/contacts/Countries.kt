@@ -2,6 +2,20 @@ package com.sahl.contacts
 
 /** Country of an international number (for unknown callers and contact numbers). */
 object Countries {
+    /** Valid local (national significant) digit lengths by country calling code. */
+    val localRules = mapOf(
+        "974" to 8..8, "971" to 9..9, "966" to 9..9, "965" to 8..8,
+        "973" to 8..8, "968" to 8..8, "20" to 10..10, "962" to 9..9,
+        "961" to 7..8, "963" to 9..9, "964" to 10..10, "970" to 9..9,
+        "967" to 9..9, "249" to 9..9, "212" to 9..9, "213" to 9..9,
+        "216" to 8..8, "218" to 9..9, "90" to 10..10, "98" to 10..10,
+        "91" to 10..10, "92" to 10..10, "880" to 10..10, "94" to 9..9,
+        "977" to 10..10, "63" to 10..10, "62" to 9..12, "60" to 9..10,
+        "86" to 11..11, "44" to 10..10, "1" to 10..10, "33" to 9..9,
+        "49" to 10..11, "39" to 9..10, "34" to 9..9, "7" to 10..10,
+        "254" to 9..9, "234" to 10..10, "251" to 9..9
+    )
+
     private val map = mapOf(
         "974" to ("Qatar" to "قطر"), "971" to ("UAE" to "الإمارات"), "966" to ("Saudi Arabia" to "السعودية"),
         "965" to ("Kuwait" to "الكويت"), "973" to ("Bahrain" to "البحرين"), "968" to ("Oman" to "عُمان"),

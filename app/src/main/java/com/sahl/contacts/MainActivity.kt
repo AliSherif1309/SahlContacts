@@ -26,6 +26,8 @@ class MainActivity : SahlActivity() {
     private var bdayIds: Set<Long> = emptySet()
     private var talkedKeys: Set<String> = emptySet()
     private var query = ""
+    private var selectMode = false
+    private val selected = LinkedHashSet<Long>()
 
     private lateinit var list: ListView
     private lateinit var adapter: PeopleAdapter
@@ -38,6 +40,14 @@ class MainActivity : SahlActivity() {
     private lateinit var permBox: LinearLayout
     private lateinit var lockBtn: View
     private lateinit var bubble: TextView
+    private lateinit var selectBar: LinearLayout
+    private lateinit var selectTitle: TextView
+    private lateinit var bulkBar: LinearLayout
+    private lateinit var fabBtn: View
+    private lateinit var undoBar: LinearLayout
+    private lateinit var undoText: TextView
+    private var lastDeleted: List<TrashItem> = emptyList()
+    private val hideUndo = Runnable { undoBar.visibility = View.GONE; lastDeleted = emptyList() }
 
     private val observer = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) { main.removeCallbacks(reload); main.postDelayed(reload, 400) }
@@ -53,11 +63,29 @@ class MainActivity : SahlActivity() {
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
 
         val head = header(getString(R.string.contacts_title), false, listOf(
+            R.drawable.ic_qr to { startActivity(Intent(this, MyCardActivity::class.java)) },
             R.drawable.ic_lock to { toggleVault() },
             R.drawable.ic_tune to { startActivity(Intent(this, SettingsActivity::class.java)) }
         ))
-        lockBtn = head.getChildAt(1)
+        val bar = if (head.getChildAt(0) is LinearLayout && head.childCount == 2 && head.getChildAt(1) is TextView) head.getChildAt(0) as LinearLayout else head
+        lockBtn = bar.getChildAt(bar.childCount - 2)
         root.addView(head)
+
+        selectBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; background = round(col(R.color.tonal), 18f)
+            setPadding(px(12), px(8), px(12), px(8)); visibility = View.GONE
+        }
+        selectBar.addView(iconButton(R.drawable.ic_close, 0, col(R.color.text), 36, 20) { exitSelect() })
+        selectTitle = text("", 16f, col(R.color.text), true).apply { setPadding(px(10), 0, px(10), 0) }
+        selectBar.addView(selectTitle, LinearLayout.LayoutParams(0, -2, 1f))
+        selectBar.addView(text(getString(R.string.select_all), 14f, col(R.color.emerald), true).apply {
+            setPadding(px(12), px(6), px(12), px(6))
+            setOnClickListener {
+                if (selected.size == shown.size) selected.clear() else shown.forEach { selected.add(it.id) }
+                updateSelectUi()
+            }
+        }.press(12f))
+        root.addView(selectBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(4), px(16), px(4)) })
 
         val (search, _) = searchBox(getString(R.string.search)) { query = it; filter() }
         root.addView(search, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(16), px(4), px(16), px(6)) })
@@ -114,7 +142,42 @@ class MainActivity : SahlActivity() {
         })
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        frame.addView(fab(R.drawable.ic_add) { startActivity(Intent(this, EditActivity::class.java)) },
+        bulkBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER; background = round(col(R.color.card), 22f); elevation = 8f * dp
+            setPadding(px(8), px(8), px(8), px(10)); visibility = View.GONE
+        }
+        fun bulkBtn(ic: Int, lbl: Int, danger: Boolean = false, go: () -> Unit) {
+            val b = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(px(4), px(4), px(4), px(4))
+                setOnClickListener { go() }
+            }.press(14f)
+            b.addView(icon(ic, if (danger) col(R.color.danger) else col(R.color.emerald), 20))
+            b.addView(text(getString(lbl), 11f, if (danger) col(R.color.danger) else col(R.color.text)).apply {
+                gravity = Gravity.CENTER; maxLines = 1; setPadding(0, px(2), 0, 0)
+            })
+            bulkBar.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        bulkBtn(R.drawable.ic_label, R.string.group_action) { bulkGroup() }
+        bulkBtn(R.drawable.ic_star, R.string.favorite) { bulkStar() }
+        bulkBtn(R.drawable.ic_share, R.string.export_action) { bulkExport() }
+        bulkBtn(R.drawable.ic_visibility_off, R.string.hide_action) { bulkHide() }
+        bulkBtn(R.drawable.ic_people, R.string.merge) { bulkMerge() }
+        bulkBtn(R.drawable.ic_delete, R.string.delete, true) { bulkDelete() }
+        root.addView(bulkBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(px(12), px(4), px(12), px(8)) })
+
+        undoBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; background = round(col(R.color.card), 18f); elevation = 8f * dp
+            setPadding(px(16), px(12), px(16), px(12)); visibility = View.GONE
+        }
+        undoText = text("", 14f, col(R.color.text))
+        undoBar.addView(undoText, LinearLayout.LayoutParams(0, -2, 1f))
+        undoBar.addView(text(getString(R.string.undo), 14f, col(R.color.emerald), true).apply {
+            setPadding(px(12), px(4), px(4), px(4)); setOnClickListener { undoDelete() }
+        }.press(10f))
+        frame.addView(undoBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(px(16), 0, px(16), px(20)) })
+
+        fabBtn = fab(R.drawable.ic_add) { startActivity(Intent(this, EditActivity::class.java)) }
+        frame.addView(fabBtn,
             FrameLayout.LayoutParams(px(58), px(58), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, px(22), px(26)) })
         setContentView(frame)
 
@@ -256,7 +319,7 @@ class MainActivity : SahlActivity() {
         val hidden = Vault.hidden(this)
         shown = all.filter { p ->
             visible(p, hidden) && (inGroup == null || p.id in inGroup) && (!smart || smartMatch(gfKey!!, p)) &&
-                (words.isEmpty() || words.all { w -> p.key.contains(w) } || (dq.length >= 3 && p.digits.contains(dq)))
+                (words.isEmpty() || words.all { w -> p.key.contains(w) || p.searchBlob.contains(w) } || (dq.length >= 3 && p.digits.contains(dq)))
         }
         // Keep the header in place (never replace its LayoutParams); hide its contents instead
         val showTop = query.isBlank() && groupFilter == null
@@ -323,7 +386,137 @@ class MainActivity : SahlActivity() {
             startActivity(Intent(this, EditActivity::class.java).putExtra("id", p.id))
         })
         items.add(Triple(R.drawable.ic_share, getString(R.string.share)) { Actions.share(this, p.lookup) })
+        items.add(Triple(R.drawable.ic_check, getString(R.string.select)) { enterSelect(p.id) })
         sheet(p.name, items)
+    }
+
+    private fun enterSelect(initialId: Long? = null) {
+        selectMode = true
+        selected.clear()
+        if (initialId != null) selected.add(initialId)
+        updateSelectUi()
+    }
+
+    private fun exitSelect() {
+        selectMode = false
+        selected.clear()
+        updateSelectUi()
+    }
+
+    private fun updateSelectUi() {
+        selectBar.visibility = if (selectMode) View.VISIBLE else View.GONE
+        bulkBar.visibility = if (selectMode && selected.isNotEmpty()) View.VISIBLE else View.GONE
+        fabBtn.visibility = if (selectMode) View.GONE else View.VISIBLE
+        selectTitle.text = getString(R.string.selected_count, selected.size)
+        adapter.notifyDataSetChanged()
+    }
+
+    override fun onBackPressed() {
+        if (selectMode) exitSelect() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    private fun selectedPeople(): List<Person> = shown.filter { it.id in selected }
+
+    private fun bulkStar() {
+        val list = selectedPeople(); if (list.isEmpty()) return
+        Thread {
+            for (p in list) Repo.setStar(this, p.id, true)
+            runOnUiThread { exitSelect(); load() }
+        }.start()
+    }
+
+    private fun bulkHide() {
+        val list = selectedPeople(); if (list.isEmpty()) return
+        for (p in list) Vault.set(this, p.lookup, true)
+        exitSelect(); buildTop(); filter(); FavWidget.refresh(this)
+    }
+
+    private fun bulkExport() {
+        val list = selectedPeople(); if (list.isEmpty()) return
+        Thread {
+            try {
+                val dir = java.io.File(cacheDir, "vcf").apply { mkdirs() }
+                val file = java.io.File(dir, "SahlContacts.vcf")
+                file.outputStream().use { out ->
+                    for (p in list) {
+                        if (p.lookup.isEmpty()) continue
+                        try {
+                            contentResolver.openInputStream(android.net.Uri.withAppendedPath(
+                                ContactsContract.Contacts.CONTENT_VCARD_URI, p.lookup))?.use { it.copyTo(out) }
+                        } catch (e: Exception) { }
+                    }
+                }
+                val uri = android.net.Uri.parse("content://com.sahl.contacts.vcf/SahlContacts.vcf")
+                runOnUiThread {
+                    exitSelect()
+                    val i = Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try { startActivity(Intent.createChooser(i, getString(R.string.share_vcf))) } catch (e: Exception) { }
+                }
+            } catch (e: Exception) { }
+        }.start()
+    }
+
+    private fun bulkGroup() {
+        val list = selectedPeople(); if (list.isEmpty()) return
+        val titles = groups.keys.toList()
+        if (titles.isEmpty()) { toast(R.string.no_groups); return }
+        android.app.AlertDialog.Builder(this).setTitle(R.string.choose_groups)
+            .setItems(titles.toTypedArray()) { _, i ->
+                val gIds = groups[titles[i]] ?: return@setItems
+                val gid = gIds.firstOrNull() ?: return@setItems
+                Thread {
+                    for (p in list) {
+                        val f = Repo.full(this, p.id, true) ?: continue
+                        Repo.save(this, f.rawId, f.account, f.name, f.phones, f.emails, f.birthday, f.company,
+                            f.note, f.groupIds + gid, null, f.otherRawIds, f.jobTitle, f.nickname, f.address, f.website, f.events)
+                    }
+                    runOnUiThread { exitSelect(); load() }
+                }.start()
+            }.setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun bulkMerge() {
+        val list = selectedPeople()
+        if (list.size < 2) { toast(R.string.merge_failed); return }
+        Thread {
+            val ok = Dupes.merge(this, list)
+            runOnUiThread { toast(if (ok) R.string.merged else R.string.merge_failed); exitSelect(); load() }
+        }.start()
+    }
+
+    private fun bulkDelete() {
+        val list = selectedPeople(); if (list.isEmpty()) return
+        Thread {
+            val trashed = ArrayList<TrashItem>()
+            for (p in list) {
+                Repo.full(this, p.id, true)?.let { trashed.add(TrashStore.save(this, it)) }
+                Repo.delete(this, p.id, p.lookup)
+            }
+            Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
+            runOnUiThread {
+                exitSelect(); load()
+                if (trashed.isNotEmpty()) {
+                    lastDeleted = trashed
+                    undoText.text = getString(R.string.moved_to_trash)
+                    undoBar.visibility = View.VISIBLE
+                    main.removeCallbacks(hideUndo)
+                    main.postDelayed(hideUndo, 6000)
+                }
+            }
+        }.start()
+    }
+
+    private fun undoDelete() {
+        val items = lastDeleted
+        main.removeCallbacks(hideUndo)
+        undoBar.visibility = View.GONE
+        lastDeleted = emptyList()
+        if (items.isEmpty()) return
+        Thread {
+            for (item in items) TrashStore.restore(this, item)
+            runOnUiThread { toast(R.string.restored); load() }
+        }.start()
     }
 
     private inner class PeopleAdapter : BaseAdapter() {
@@ -365,17 +558,38 @@ class MainActivity : SahlActivity() {
             } else { outer = convertView as LinearLayout; h = reuse }
 
             h.swipe.tag = p
-            h.swipe.content.setOnClickListener { open(p) }
-            h.swipe.content.setOnLongClickListener { actions(p); true }
+            h.swipe.content.setOnClickListener {
+                if (selectMode) {
+                    if (p.id in selected) selected.remove(p.id) else selected.add(p.id)
+                    updateSelectUi()
+                } else open(p)
+            }
+            h.swipe.content.setOnLongClickListener {
+                if (selectMode) {
+                    if (p.id in selected) selected.remove(p.id) else selected.add(p.id)
+                    updateSelectUi()
+                } else actions(p)
+                true
+            }
             val showHead = query.isBlank() && (position == 0 || shown[position - 1].section != p.section)
             h.head.visibility = if (showHead) View.VISIBLE else View.GONE
             h.head.text = p.section
             h.av.background = oval(avatarColor(p.name))
             h.letter.text = initial(p)
             h.name.text = p.name
-            h.sub.text = p.numbers.firstOrNull() ?: ""
-            h.sub.visibility = if (p.numbers.isEmpty()) View.GONE else View.VISIBLE
-            h.star.visibility = if (p.starred) View.VISIBLE else View.GONE
+            val words = if (query.isNotBlank()) Norm.text(query).split(' ').filter { it.isNotBlank() } else emptyList()
+            val reason = if (words.isNotEmpty()) p.matchReason(words, this@MainActivity) else null
+            h.sub.text = reason ?: (p.numbers.firstOrNull() ?: "")
+            h.sub.setTextColor(if (reason != null) col(R.color.emerald) else col(R.color.sub))
+            h.sub.visibility = if (h.sub.text.isEmpty()) View.GONE else View.VISIBLE
+            h.star.visibility = if (selectMode && p.id in selected) View.VISIBLE else if (!selectMode && p.starred) View.VISIBLE else View.GONE
+            if (selectMode && p.id in selected) {
+                h.star.setImageResource(R.drawable.ic_check)
+                h.star.imageTintList = android.content.res.ColorStateList.valueOf(col(R.color.emerald))
+            } else {
+                h.star.setImageResource(R.drawable.ic_star)
+                h.star.imageTintList = android.content.res.ColorStateList.valueOf(col(R.color.gold))
+            }
             h.lock.visibility = if (Vault.isHidden(this@MainActivity, p.lookup)) View.VISIBLE else View.GONE
             Thumbs.load(this@MainActivity, p.photo, h.iv, h.letter)
             return outer

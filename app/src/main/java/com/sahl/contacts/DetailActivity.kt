@@ -73,8 +73,10 @@ class DetailActivity : SahlActivity() {
             setLineSpacing(px(6).toFloat(), 1f)
             if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = true
         })
-        val sub = listOfNotNull(f.company?.takeIf { it.isNotBlank() },
-            if (Vault.isHidden(this, f.lookup)) getString(R.string.hidden_short) else null).joinToString(" · ")
+        val sub = listOfNotNull(
+            listOfNotNull(f.jobTitle?.takeIf { it.isNotBlank() }, f.company?.takeIf { it.isNotBlank() }).joinToString(" · ").takeIf { it.isNotBlank() },
+            if (Vault.isHidden(this, f.lookup)) getString(R.string.hidden_short) else null
+        ).joinToString(" · ")
         if (sub.isNotEmpty()) body.addView(text(sub, 14f, col(R.color.sub)).apply { gravity = Gravity.CENTER; setPadding(0, px(2), 0, 0) })
 
         // Smart summary: how often you talk
@@ -133,11 +135,33 @@ class DetailActivity : SahlActivity() {
 
         // About
         val info = ArrayList<View>()
+        val nick = f.nickname
+        if (!nick.isNullOrBlank()) info.add(infoRow(R.drawable.ic_person, nick, getString(R.string.nickname), null))
         val bday = f.birthday
         if (!bday.isNullOrBlank()) info.add(infoRow(R.drawable.ic_cake, prettyDate(bday), getString(R.string.birthday) + untilBirthday(bday), null))
+        for (ev in f.events) {
+            val lbl = if (ev.type == ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY) getString(R.string.anniversary) else (ev.label ?: getString(R.string.events))
+            info.add(infoRow(R.drawable.ic_cake, prettyDate(ev.date), lbl + untilBirthday(ev.date), null))
+        }
         val company = f.company
-        if (!company.isNullOrBlank()) info.add(infoRow(R.drawable.ic_work, company, getString(R.string.company), null))
+        val jobTitle = f.jobTitle
+        val orgText = listOfNotNull(jobTitle?.takeIf { it.isNotBlank() }, company?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        if (orgText.isNotEmpty()) info.add(infoRow(R.drawable.ic_work, orgText, getString(R.string.company), null))
+        val addr = f.address
+        if (!addr.isNullOrBlank()) info.add(infoRow(R.drawable.ic_label, addr, getString(R.string.address)) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q=" + android.net.Uri.encode(addr)))) } catch (e: Exception) { }
+        }.apply { setOnLongClickListener { Actions.copy(this@DetailActivity, addr); true } })
+        val web = f.website
+        if (!web.isNullOrBlank()) info.add(infoRow(R.drawable.ic_share, web, getString(R.string.website)) {
+            val url = if (web.startsWith("http://") || web.startsWith("https://")) web else "https://$web"
+            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (e: Exception) { }
+        }.apply { setOnLongClickListener { Actions.copy(this@DetailActivity, web); true } })
         if (groupNames.isNotEmpty()) info.add(infoRow(R.drawable.ic_label, groupNames.joinToString(" · "), getString(R.string.groups), null))
+        val kitDays = KeepInTouch.cadence(this, f.id)
+        if (kitDays > 0) {
+            val kitLabel = when (kitDays) { 7 -> R.string.checkin_weekly; 14 -> R.string.checkin_biweekly; else -> R.string.checkin_monthly }
+            info.add(infoRow(R.drawable.ic_bell, getString(kitLabel), getString(R.string.keep_in_touch)) { pickKeepInTouch(f) })
+        }
         val note = f.note
         if (!note.isNullOrBlank()) info.add(infoRow(R.drawable.ic_note, note, getString(R.string.note), null))
         if (info.isNotEmpty()) {
@@ -256,16 +280,49 @@ class DetailActivity : SahlActivity() {
 
     private fun menu(f: Full) {
         val hidden = Vault.isHidden(this, f.lookup)
-        sheet(f.name, listOf(
+        val items = mutableListOf(
             Triple(R.drawable.ic_share, getString(R.string.share)) { Actions.share(this, f.lookup) },
             Triple(R.drawable.ic_qr, getString(R.string.qr_code)) { showQr(f) },
+            Triple(R.drawable.ic_bell, getString(R.string.keep_in_touch)) { pickKeepInTouch(f) },
             Triple(R.drawable.ic_visibility_off, getString(if (hidden) R.string.unhide else R.string.hide)) {
                 Vault.set(this, f.lookup, !hidden)
                 if (!hidden) Toast.makeText(this, R.string.hidden_note, Toast.LENGTH_LONG).show()
                 FavWidget.refresh(this); load()
-            },
-            Triple(R.drawable.ic_delete, getString(R.string.delete)) { confirmDelete(f) }
-        ))
+            }
+        )
+        if (Build.VERSION.SDK_INT >= 26) {
+            items.add(Triple(R.drawable.ic_person_add, getString(R.string.pin_home)) { pinShortcut(f) })
+        }
+        items.add(Triple(R.drawable.ic_delete, getString(R.string.delete)) { confirmDelete(f) })
+        sheet(f.name, items)
+    }
+
+    private fun pickKeepInTouch(f: Full) {
+        val opts = listOf(0 to R.string.checkin_off, 7 to R.string.checkin_weekly, 14 to R.string.checkin_biweekly, 30 to R.string.checkin_monthly)
+        val cur = KeepInTouch.cadence(this, f.id)
+        val sel = opts.indexOfFirst { it.first == cur }.coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle(R.string.keep_in_touch)
+            .setSingleChoiceItems(opts.map { getString(it.second) }.toTypedArray(), sel) { d, i ->
+                KeepInTouch.setCadence(this, f.id, opts[i].first)
+                d.dismiss()
+                load()
+            }
+            .setNegativeButton(R.string.cancel, null).show()
+    }
+
+    private fun pinShortcut(f: Full) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val sm = getSystemService(android.content.pm.ShortcutManager::class.java) ?: return
+        if (!sm.isRequestPinShortcutSupported) return
+        val launch = Intent(this, DetailActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("id", f.id)
+        val ic = android.graphics.drawable.Icon.createWithResource(this, R.mipmap.ic_launcher)
+        val info = android.content.pm.ShortcutInfo.Builder(this, "contact_${f.id}")
+            .setShortLabel(f.name.take(20))
+            .setIcon(ic)
+            .setIntent(launch)
+            .build()
+        sm.requestPinShortcut(info, null)
+        toast(R.string.pinned_done)
     }
 
     private fun showQr(f: Full) {
@@ -285,8 +342,10 @@ class DetailActivity : SahlActivity() {
         AlertDialog.Builder(this)
             .setMessage(getString(R.string.delete_confirm, f.name))
             .setPositiveButton(R.string.delete) { _, _ ->
+                TrashStore.save(this, f)
                 Repo.delete(this, f.id, f.lookup)
                 Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
+                toast(R.string.moved_to_trash)
                 finish()
             }
             .setNegativeButton(R.string.cancel, null).show()

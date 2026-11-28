@@ -69,14 +69,29 @@ class UnionProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?): Int {
         val c = context ?: return 0
         return try {
-            if (uri.pathSegments.firstOrNull() == "star") {
-                val id = uri.pathSegments.getOrNull(1)?.toLongOrNull() ?: return 0
-                val on = (values?.getAsInteger("starred") ?: 0) == 1
-                Repo.setStar(c, id, on)
-                FavWidget.refresh(c)
-                Sahl.announce(c, Sahl.EVENT_CONTACTS_CHANGED)
-                1
-            } else 0
+            when (uri.pathSegments.firstOrNull()) {
+                "star" -> {
+                    val id = uri.pathSegments.getOrNull(1)?.toLongOrNull() ?: return 0
+                    val on = (values?.getAsInteger("starred") ?: 0) == 1
+                    Repo.setStar(c, id, on)
+                    FavWidget.refresh(c)
+                    Sahl.announce(c, Sahl.EVENT_CONTACTS_CHANGED)
+                    1
+                }
+                "append_note" -> {
+                    val id = uri.pathSegments.getOrNull(1)?.toLongOrNull() ?: return 0
+                    val added = values?.getAsString("note")?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
+                    val f = Repo.full(c, id, true) ?: return 0
+                    val merged = listOfNotNull(f.note?.takeIf { it.isNotBlank() }, added).joinToString("\n")
+                    val savedId = Repo.save(
+                        c, f.rawId, f.account, f.name, f.phones, f.emails,
+                        f.birthday, f.company, merged, f.groupIds, null,
+                        f.otherRawIds, f.jobTitle, f.nickname, f.address, f.website, f.events
+                    )
+                    if (savedId != null) 1 else 0
+                }
+                else -> 0
+            }
         } catch (e: Exception) { 0 }
     }
 }
