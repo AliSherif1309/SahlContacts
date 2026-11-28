@@ -9,21 +9,46 @@ import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Event
 import android.provider.ContactsContract.CommonDataKinds.GroupMembership
+import android.provider.ContactsContract.CommonDataKinds.Nickname
 import android.provider.ContactsContract.CommonDataKinds.Note
 import android.provider.ContactsContract.CommonDataKinds.Organization
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.CommonDataKinds.Photo
 import android.provider.ContactsContract.CommonDataKinds.StructuredName
+import android.provider.ContactsContract.CommonDataKinds.StructuredPostal
+import android.provider.ContactsContract.CommonDataKinds.Website
 import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Data
 import android.provider.ContactsContract.Groups
 import android.provider.ContactsContract.RawContacts
 
+data class CustomEvent(val date: String, val type: Int, val label: String? = null)
+
 data class Person(
     val id: Long, val lookup: String, val name: String, val photo: String?,
     val starred: Boolean, val numbers: List<String>,
-    val key: String, val section: String, val digits: String
-)
+    val key: String, val section: String, val digits: String,
+    val company: String? = null, val title: String? = null, val note: String? = null,
+    val email: String? = null, val nickname: String? = null, val searchBlob: String = ""
+) {
+    /** Returns a human-readable match reason when the query matched a non-name field. */
+    fun matchReason(words: List<String>, c: Context): String? {
+        if (words.isEmpty() || words.all { key.contains(it) }) return null
+        val fields = listOf(
+            R.string.match_company to company,
+            R.string.match_title to title,
+            R.string.match_nick to nickname,
+            R.string.match_email to email,
+            R.string.match_note to note
+        )
+        for ((lbl, raw) in fields) {
+            if (raw.isNullOrBlank()) continue
+            val norm = Norm.text(raw)
+            if (words.all { norm.contains(it) }) return "${c.getString(lbl)}: ${raw.trim().replace('\n', ' ')}"
+        }
+        return null
+    }
+}
 
 data class Account(val type: String?, val name: String?)
 data class Group(val id: Long, val title: String)
@@ -36,7 +61,10 @@ data class Full(
     val phones: List<PhoneNum>, val emails: List<String>,
     val birthday: String?, val company: String?, val note: String?,
     val groupIds: Set<Long>,
-    val otherRawIds: List<Long> = emptyList()
+    val otherRawIds: List<Long> = emptyList(),
+    val jobTitle: String? = null, val nickname: String? = null,
+    val address: String? = null, val website: String? = null,
+    val events: List<CustomEvent> = emptyList()
 )
 
 /** Reads and writes Android's shared contacts database. */
@@ -55,6 +83,28 @@ object Repo {
                 if (l.none { x -> Norm.phoneKey(x) == Norm.phoneKey(n) }) l.add(n)
             }
         }
+        val companies = HashMap<Long, String>()
+        val titles = HashMap<Long, String>()
+        val notes = HashMap<Long, String>()
+        val emails = HashMap<Long, String>()
+        val nicks = HashMap<Long, String>()
+        cr.query(Data.CONTENT_URI, arrayOf(Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA4),
+            "${Data.MIMETYPE} IN (?,?,?,?)",
+            arrayOf(Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Nickname.CONTENT_ITEM_TYPE), null)?.use {
+            while (it.moveToNext()) {
+                val cid = it.getLong(0)
+                val v1 = it.getString(2)?.takeIf { s -> s.isNotBlank() }
+                when (it.getString(1)) {
+                    Organization.CONTENT_ITEM_TYPE -> {
+                        if (v1 != null && cid !in companies) companies[cid] = v1
+                        it.getString(3)?.takeIf { s -> s.isNotBlank() }?.let { t -> if (cid !in titles) titles[cid] = t }
+                    }
+                    Note.CONTENT_ITEM_TYPE -> if (v1 != null && cid !in notes) notes[cid] = v1
+                    Email.CONTENT_ITEM_TYPE -> if (v1 != null) emails[cid] = emails[cid]?.let { prev -> "$prev, $v1" } ?: v1
+                    Nickname.CONTENT_ITEM_TYPE -> if (v1 != null && cid !in nicks) nicks[cid] = v1
+                }
+            }
+        }
         val out = ArrayList<Person>()
         cr.query(Contacts.CONTENT_URI,
             arrayOf(Contacts._ID, Contacts.LOOKUP_KEY, Contacts.DISPLAY_NAME_PRIMARY, Contacts.PHOTO_THUMBNAIL_URI, Contacts.STARRED),
@@ -65,8 +115,10 @@ object Repo {
                 val name = it.getString(2)?.takeIf { s -> s.isNotBlank() } ?: n.firstOrNull() ?: continue
                 val sec = Norm.section(name)
                 val dig = n.joinToString(" ") { x -> Norm.digits(x) + " " + Norm.phoneKey(x) }
+                val comp = companies[id]; val tit = titles[id]; val nt = notes[id]; val em = emails[id]; val nk = nicks[id]
+                val blob = Norm.text(listOfNotNull(comp, tit, nt, em, nk).joinToString(" "))
                 out.add(Person(id, it.getString(1) ?: "", name, it.getString(3), it.getInt(4) == 1, n,
-                    Norm.text(name), sec, dig))
+                    Norm.text(name), sec, dig, comp, tit, nt, em, nk, blob))
             }
         }
         out.sortWith(compareBy<Person>({ Norm.group(it.section) }, { it.key }))
@@ -169,25 +221,40 @@ object Repo {
         val sel = if (editOnly) "${Data.RAW_CONTACT_ID} IN (${editIds.joinToString(",")})" else "${Data.CONTACT_ID}=?"
         val arg = if (editOnly) null else arrayOf(contactId.toString())
         val phones = ArrayList<PhoneNum>(); val emails = ArrayList<String>(); val groups = HashSet<Long>()
+        val events = ArrayList<CustomEvent>()
         var name: String? = null; var bday: String? = null; var company: String? = null; var note: String? = null
-        cr.query(Data.CONTENT_URI, arrayOf(Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.RAW_CONTACT_ID), sel, arg, null)?.use {
+        var jobTitle: String? = null; var nickname: String? = null; var address: String? = null; var website: String? = null
+        cr.query(Data.CONTENT_URI, arrayOf(Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.RAW_CONTACT_ID, Data.DATA3, Data.DATA4), sel, arg, null)?.use {
             while (it.moveToNext()) {
-                val v = it.getString(1) ?: continue
+                val mime = it.getString(0) ?: continue
+                val v = it.getString(1)
+                val d2 = it.getInt(2)
                 val rowRawId = it.getLong(3)
-                when (it.getString(0)) {
-                    StructuredName.CONTENT_ITEM_TYPE -> if (name == null || rowRawId == raw.first) name = v
-                    Phone.CONTENT_ITEM_TYPE -> if (phones.none { p -> Norm.phoneKey(p.number) == Norm.phoneKey(v) })
-                        phones.add(PhoneNum(v, it.getInt(2)))
-                    Email.CONTENT_ITEM_TYPE -> if (v !in emails) emails.add(v)
-                    Event.CONTENT_ITEM_TYPE -> if (it.getInt(2) == Event.TYPE_BIRTHDAY) bday = v
-                    Organization.CONTENT_ITEM_TYPE -> company = v
-                    Note.CONTENT_ITEM_TYPE -> if (v.isNotBlank()) note = v
-                    GroupMembership.CONTENT_ITEM_TYPE -> if (!editOnly || rowRawId == raw.first) v.toLongOrNull()?.let { g -> groups.add(g) }
+                val d3 = it.getString(4)
+                val d4 = it.getString(5)
+                when (mime) {
+                    StructuredName.CONTENT_ITEM_TYPE -> if (v != null && (name == null || rowRawId == raw.first)) name = v
+                    Phone.CONTENT_ITEM_TYPE -> if (v != null && phones.none { p -> Norm.phoneKey(p.number) == Norm.phoneKey(v) })
+                        phones.add(PhoneNum(v, d2))
+                    Email.CONTENT_ITEM_TYPE -> if (v != null && v !in emails) emails.add(v)
+                    Event.CONTENT_ITEM_TYPE -> if (v != null) {
+                        if (d2 == Event.TYPE_BIRTHDAY) bday = v
+                        else events.add(CustomEvent(v, d2, d3))
+                    }
+                    Organization.CONTENT_ITEM_TYPE -> {
+                        if (!v.isNullOrBlank()) company = v
+                        if (!d4.isNullOrBlank()) jobTitle = d4
+                    }
+                    Note.CONTENT_ITEM_TYPE -> if (!v.isNullOrBlank()) note = v
+                    Nickname.CONTENT_ITEM_TYPE -> if (!v.isNullOrBlank()) nickname = v
+                    StructuredPostal.CONTENT_ITEM_TYPE -> if (!v.isNullOrBlank()) address = v
+                    Website.CONTENT_ITEM_TYPE -> if (!v.isNullOrBlank()) website = v
+                    GroupMembership.CONTENT_ITEM_TYPE -> if (v != null && (!editOnly || rowRawId == raw.first)) v.toLongOrNull()?.let { g -> groups.add(g) }
                 }
             }
         }
         return Full(contactId, lookup, raw.first, raw.second, name ?: (if (editOnly) "" else display), starred,
-            phones, emails, bday, company, note, groups, editIds.drop(1))
+            phones, emails, bday, company, note, groups, editIds.drop(1), jobTitle, nickname, address, website, events)
     }
 
     /** Contact ids whose birthday falls in this month. */
@@ -228,11 +295,14 @@ object Repo {
         val t = Norm.text(n).trim()
         if (t.contains('*') || t.contains('#') || t.contains(',') || t.contains(';')) return null
         val d = Norm.digits(t)
+        if (d.isEmpty()) return null
+        if (t.startsWith("+") && d.length >= 8) return "+$d"
+        if (d.startsWith("00") && d.length >= 10) return "+" + d.drop(2)
+        val rule = Countries.localRules[cc] ?: return null
         return when {
-            t.startsWith("+") && d.length >= 8 -> "+$d"
-            d.startsWith("00") && d.length >= 10 -> "+" + d.drop(2)
-            d.length == 8 && cc == "974" -> "+974$d"
-            d.startsWith(cc) && d.length == cc.length + 8 && cc == "974" -> "+$d"
+            d.startsWith("0") && (d.length - 1) in rule -> "+$cc${d.drop(1)}"
+            d.length in rule -> "+$cc$d"
+            d.startsWith(cc) && (d.length - cc.length) in rule -> "+$d"
             else -> null
         }
     }
@@ -266,7 +336,9 @@ object Repo {
     fun save(
         c: Context, rawId: Long?, account: Account, name: String, phones: List<PhoneNum>, emails: List<String>,
         birthday: String?, company: String?, note: String?, groupIds: Set<Long>, photo: ByteArray?,
-        otherRawIds: List<Long> = emptyList()
+        otherRawIds: List<Long> = emptyList(),
+        jobTitle: String? = null, nickname: String? = null, address: String? = null, website: String? = null,
+        events: List<CustomEvent> = emptyList()
     ): Long? {
         val ops = ArrayList<ContentProviderOperation>()
         fun row(mime: String): ContentProviderOperation.Builder {
@@ -279,13 +351,12 @@ object Repo {
                 .withValue(RawContacts.ACCOUNT_NAME, account.name).build())
         } else {
             val managed = mutableListOf(StructuredName.CONTENT_ITEM_TYPE, Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE,
-                Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE, GroupMembership.CONTENT_ITEM_TYPE)
+                Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE, GroupMembership.CONTENT_ITEM_TYPE,
+                Nickname.CONTENT_ITEM_TYPE, StructuredPostal.CONTENT_ITEM_TYPE, Website.CONTENT_ITEM_TYPE,
+                Event.CONTENT_ITEM_TYPE)
             if (photo != null) managed.add(Photo.CONTENT_ITEM_TYPE)
             for (m in managed) ops.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
                 .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?", arrayOf(rawId.toString(), m)).build())
-            ops.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
-                .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=? AND ${Data.DATA2}=?",
-                    arrayOf(rawId.toString(), Event.CONTENT_ITEM_TYPE, Event.TYPE_BIRTHDAY.toString())).build())
         }
         if (name.isNotBlank()) ops.add(row(StructuredName.CONTENT_ITEM_TYPE).withValue(StructuredName.DISPLAY_NAME, name.trim()).build())
         for (p in phones) if (p.number.isNotBlank())
@@ -294,21 +365,33 @@ object Repo {
             ops.add(row(Email.CONTENT_ITEM_TYPE).withValue(Email.ADDRESS, e.trim()).withValue(Email.TYPE, Email.TYPE_OTHER).build())
         if (!birthday.isNullOrBlank())
             ops.add(row(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, birthday).withValue(Event.TYPE, Event.TYPE_BIRTHDAY).build())
-        if (!company.isNullOrBlank()) ops.add(row(Organization.CONTENT_ITEM_TYPE).withValue(Organization.COMPANY, company.trim()).build())
+        for (ev in events) if (ev.date.isNotBlank()) {
+            val b = row(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, ev.date).withValue(Event.TYPE, ev.type)
+            if (!ev.label.isNullOrBlank()) b.withValue(Event.LABEL, ev.label)
+            ops.add(b.build())
+        }
+        if (!company.isNullOrBlank() || !jobTitle.isNullOrBlank()) {
+            val b = row(Organization.CONTENT_ITEM_TYPE)
+            if (!company.isNullOrBlank()) b.withValue(Organization.COMPANY, company.trim())
+            if (!jobTitle.isNullOrBlank()) b.withValue(Organization.TITLE, jobTitle.trim())
+            ops.add(b.build())
+        }
         if (!note.isNullOrBlank()) ops.add(row(Note.CONTENT_ITEM_TYPE).withValue(Note.NOTE, note.trim()).build())
+        if (!nickname.isNullOrBlank()) ops.add(row(Nickname.CONTENT_ITEM_TYPE).withValue(Nickname.NAME, nickname.trim()).build())
+        if (!address.isNullOrBlank()) ops.add(row(StructuredPostal.CONTENT_ITEM_TYPE).withValue(StructuredPostal.FORMATTED_ADDRESS, address.trim()).build())
+        if (!website.isNullOrBlank()) ops.add(row(Website.CONTENT_ITEM_TYPE).withValue(Website.URL, website.trim()).build())
         for (g in groupIds) ops.add(row(GroupMembership.CONTENT_ITEM_TYPE).withValue(GroupMembership.GROUP_ROW_ID, g).build())
         if (photo != null) ops.add(row(Photo.CONTENT_ITEM_TYPE).withValue(Photo.PHOTO, photo).build())
 
         // Keep secondary editable raw contacts in sync so edited/deleted numbers don't stay behind
         val otherOps = ArrayList<ContentProviderOperation>()
         if (rawId != null) {
-            val synced = listOf(Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE)
+            val synced = listOf(Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Organization.CONTENT_ITEM_TYPE,
+                Note.CONTENT_ITEM_TYPE, Nickname.CONTENT_ITEM_TYPE, StructuredPostal.CONTENT_ITEM_TYPE,
+                Website.CONTENT_ITEM_TYPE, Event.CONTENT_ITEM_TYPE)
             for (oid in otherRawIds) {
                 for (m in synced) otherOps.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
                     .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?", arrayOf(oid.toString(), m)).build())
-                otherOps.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
-                    .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=? AND ${Data.DATA2}=?",
-                        arrayOf(oid.toString(), Event.CONTENT_ITEM_TYPE, Event.TYPE_BIRTHDAY.toString())).build())
                 if (name.isNotBlank()) {
                     otherOps.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
                         .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?",

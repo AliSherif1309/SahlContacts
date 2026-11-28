@@ -103,10 +103,12 @@ class BirthdayReceiver : BroadcastReceiver() {
             Birthdays.schedule(ctx); FavWidget.refresh(ctx); return
         }
         Updater.dailyCheck(ctx)
-        if (!Birthdays.enabled(ctx)) return
+        AutoBackup.runIfDue(ctx)
         val pending = goAsync()
         Thread {
             try {
+                try { KeepInTouch.checkOverdue(ctx) } catch (e: Exception) { }
+                if (!Birthdays.enabled(ctx)) return@Thread
                 val c = Sahl.wrap(ctx)
                 val list = try { Birthdays.today(ctx) } catch (e: Exception) { emptyMap() }
                 if (list.isNotEmpty()) {
@@ -127,14 +129,32 @@ class BirthdayReceiver : BroadcastReceiver() {
     }
 }
 
-/** Home-screen widget: up to 4 favorites, tap to call. */
+/** Home-screen widget: 4 to 8 favorites with photos, resizable, tap action configurable. */
 class FavWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) { refresh(ctx) }
+    override fun onAppWidgetOptionsChanged(ctx: Context, mgr: AppWidgetManager, appWidgetId: Int, newOptions: android.os.Bundle) {
+        refresh(ctx)
+    }
 
     companion object {
-        private val slots = intArrayOf(R.id.f0, R.id.f1, R.id.f2, R.id.f3)
-        private val circles = intArrayOf(R.id.c0, R.id.c1, R.id.c2, R.id.c3)
-        private val names = intArrayOf(R.id.n0, R.id.n1, R.id.n2, R.id.n3)
+        private val slots = intArrayOf(R.id.f0, R.id.f1, R.id.f2, R.id.f3, R.id.f4, R.id.f5, R.id.f6, R.id.f7)
+        private val circles = intArrayOf(R.id.c0, R.id.c1, R.id.c2, R.id.c3, R.id.c4, R.id.c5, R.id.c6, R.id.c7)
+        private val photos = intArrayOf(R.id.p0, R.id.p1, R.id.p2, R.id.p3, R.id.p4, R.id.p5, R.id.p6, R.id.p7)
+        private val names = intArrayOf(R.id.n0, R.id.n1, R.id.n2, R.id.n3, R.id.n4, R.id.n5, R.id.n6, R.id.n7)
+
+        private fun circleBitmap(src: Bitmap): Bitmap {
+            val size = minOf(src.width, src.height)
+            val x = (src.width - size) / 2
+            val y = (src.height - size) / 2
+            val sq = Bitmap.createBitmap(src, x, y, size, size)
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(out)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+            canvas.drawBitmap(sq, 0f, 0f, paint)
+            return out
+        }
 
         fun refresh(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
@@ -142,23 +162,52 @@ class FavWidget : AppWidgetProvider() {
             if (ids.isEmpty()) return
             Thread {
                 val hidden = Vault.hidden(ctx)
-                val favs = try { Repo.list(ctx).filter { it.starred && it.lookup !in hidden && it.numbers.isNotEmpty() }.take(4) }
+                val favs = try { Repo.list(ctx).filter { it.starred && it.lookup !in hidden }.take(8) }
                 catch (e: Exception) { emptyList() }
-                val rv = RemoteViews(ctx.packageName, R.layout.widget_fav)
-                for (i in 0 until 4) {
-                    val p = favs.getOrNull(i)
-                    if (p == null) { rv.setViewVisibility(slots[i], View.INVISIBLE); continue }
-                    rv.setViewVisibility(slots[i], View.VISIBLE)
-                    rv.setTextViewText(circles[i], p.section.let { s -> if (s == "#") p.name.take(1) else s })
-                    rv.setTextViewText(names[i], p.name.substringBefore(' '))
-                    val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(p.numbers[0])))
-                    rv.setOnClickPendingIntent(slots[i], PendingIntent.getActivity(ctx, 300 + i, dial,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                val action = Sahl.prefs(ctx).getString("widget_action", "call") ?: "call"
+                val cc = Sahl.countryCode(ctx)
+
+                for (wid in ids) {
+                    val opts = mgr.getAppWidgetOptions(wid)
+                    val tall = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) >= 110
+                    val maxSlots = if (tall) 8 else 4
+                    val rv = RemoteViews(ctx.packageName, R.layout.widget_fav)
+                    rv.setViewVisibility(R.id.row2, if (tall && favs.size > 4) View.VISIBLE else View.GONE)
+                    for (i in 0 until 8) {
+                        val p = if (i < maxSlots) favs.getOrNull(i) else null
+                        if (p == null) { rv.setViewVisibility(slots[i], View.INVISIBLE); continue }
+                        rv.setViewVisibility(slots[i], View.VISIBLE)
+                        rv.setTextViewText(names[i], p.name.substringBefore(' '))
+                        val bmp = p.photo?.let { u ->
+                            try {
+                                ctx.contentResolver.openInputStream(Uri.parse(u))?.use {
+                                    android.graphics.BitmapFactory.decodeStream(it)?.let { b -> circleBitmap(b) }
+                                }
+                            } catch (e: Exception) { null }
+                        }
+                        if (bmp != null) {
+                            rv.setImageViewBitmap(photos[i], bmp)
+                            rv.setViewVisibility(photos[i], View.VISIBLE)
+                            rv.setViewVisibility(circles[i], View.GONE)
+                        } else {
+                            rv.setViewVisibility(photos[i], View.GONE)
+                            rv.setViewVisibility(circles[i], View.VISIBLE)
+                            rv.setTextViewText(circles[i], p.section.let { s -> if (s == "#") p.name.take(1) else s })
+                        }
+                        val num = p.numbers.firstOrNull()
+                        val tapIntent = when {
+                            action == "whatsapp" && num != null -> Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${Norm.international(num, cc)}"))
+                            action == "call" && num != null -> Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num)))
+                            else -> Intent(ctx, DetailActivity::class.java).putExtra("id", p.id)
+                        }
+                        rv.setOnClickPendingIntent(slots[i], PendingIntent.getActivity(ctx, 300 + i, tapIntent,
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    }
+                    rv.setViewVisibility(R.id.empty, if (favs.isEmpty()) View.VISIBLE else View.GONE)
+                    rv.setOnClickPendingIntent(R.id.empty, PendingIntent.getActivity(ctx, 299,
+                        Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+                    mgr.updateAppWidget(wid, rv)
                 }
-                rv.setViewVisibility(R.id.empty, if (favs.isEmpty()) View.VISIBLE else View.GONE)
-                rv.setOnClickPendingIntent(R.id.empty, PendingIntent.getActivity(ctx, 299,
-                    Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-                mgr.updateAppWidget(ids, rv)
             }.start()
         }
     }

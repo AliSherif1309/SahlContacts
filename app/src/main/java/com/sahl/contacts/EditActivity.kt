@@ -27,10 +27,15 @@ class EditActivity : SahlActivity() {
 
     private lateinit var body: LinearLayout
     private lateinit var nameEt: EditText
+    private lateinit var nicknameEt: EditText
     private lateinit var companyEt: EditText
+    private lateinit var jobTitleEt: EditText
+    private lateinit var addressEt: EditText
+    private lateinit var websiteEt: EditText
     private lateinit var noteEt: EditText
     private lateinit var phonesBox: LinearLayout
     private lateinit var emailsBox: LinearLayout
+    private lateinit var eventsBox: LinearLayout
     private lateinit var bdayBtn: TextView
     private lateinit var groupsBtn: TextView
     private lateinit var photoView: ImageView
@@ -38,6 +43,8 @@ class EditActivity : SahlActivity() {
 
     private val phoneTypes = listOf(Phone.TYPE_MOBILE, Phone.TYPE_HOME, Phone.TYPE_WORK, Phone.TYPE_OTHER)
     private val phoneLabels by lazy { listOf(R.string.mobile, R.string.home, R.string.work, R.string.other).map { getString(it) } }
+    private val eventTypes = listOf(ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY, ContactsContract.CommonDataKinds.Event.TYPE_OTHER)
+    private val eventLabels by lazy { listOf(R.string.anniversary, R.string.other).map { getString(it) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,6 +71,7 @@ class EditActivity : SahlActivity() {
         body.addView(accountBox)
 
         nameEt = field(R.string.name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        nicknameEt = field(R.string.nickname, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
         label(R.string.phone)
         phonesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(phonesBox)
@@ -73,8 +81,15 @@ class EditActivity : SahlActivity() {
         body.addView(emailsBox)
         body.addView(link(R.string.add_email) { addEmail("") })
         companyEt = field(R.string.company, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        jobTitleEt = field(R.string.job_title, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        addressEt = field(R.string.address, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        websiteEt = field(R.string.website, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         label(R.string.birthday)
         bdayBtn = pill("") { pickBirthday() }
+        label(R.string.events)
+        eventsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(eventsBox)
+        body.addView(link(R.string.add_event) { addEvent(LocalDate.now().toString(), ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY) })
         label(R.string.groups)
         groupsBtn = pill("") { pickGroups() }
         noteEt = field(R.string.note, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
@@ -90,9 +105,13 @@ class EditActivity : SahlActivity() {
         accounts = acc
         if (f != null) {
             rawId = f.rawId; otherRawIds = f.otherRawIds; account = f.account
-            nameEt.setText(f.name); companyEt.setText(f.company ?: ""); noteEt.setText(f.note ?: "")
+            nameEt.setText(f.name); nicknameEt.setText(f.nickname ?: "")
+            companyEt.setText(f.company ?: ""); jobTitleEt.setText(f.jobTitle ?: "")
+            addressEt.setText(f.address ?: ""); websiteEt.setText(f.website ?: "")
+            noteEt.setText(f.note ?: "")
             for (p in f.phones) addPhone(p.number, p.type)
             for (e in f.emails) addEmail(e)
+            for (ev in f.events) addEvent(ev.date, ev.type)
             birthday = f.birthday; groupIds = f.groupIds.toMutableSet()
             ContactsContract.Contacts.openContactPhotoInputStream(contentResolver,
                 android.content.ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, f.id), true)
@@ -172,6 +191,32 @@ class EditActivity : SahlActivity() {
         row.addView(iconButton(R.drawable.ic_close, 0, col(R.color.sub), 40, 18) { emailsBox.removeView(row) })
         row.tag = et
         emailsBox.addView(row)
+    }
+
+    private fun addEvent(date: String, type: Int) {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, px(6)) }
+        var curDate = date
+        val dateBtn = text(curDate, 15f).apply {
+            background = round(col(R.color.tonal), 16f); setPadding(px(14), px(12), px(14), px(12))
+            setOnClickListener {
+                val d = try { LocalDate.parse(curDate) } catch (e: Exception) { LocalDate.now() }
+                DatePickerDialog(this@EditActivity, { _, y, m, day ->
+                    curDate = LocalDate.of(y, m + 1, day).toString()
+                    text = curDate
+                    row.tag = Pair({ curDate }, row.getTag(0x7F010001) as Spinner)
+                }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+            }
+        }
+        val sp = Spinner(this).apply {
+            adapter = ArrayAdapter(this@EditActivity, android.R.layout.simple_spinner_dropdown_item, eventLabels)
+            setSelection(eventTypes.indexOf(type).let { if (it < 0) 1 else it })
+        }
+        row.addView(dateBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(sp)
+        row.addView(iconButton(R.drawable.ic_close, 0, col(R.color.sub), 40, 18) { eventsBox.removeView(row) })
+        row.setTag(0x7F010001, sp)
+        row.tag = Pair({ curDate }, sp)
+        eventsBox.addView(row)
     }
 
     private fun refreshPills() {
@@ -261,11 +306,22 @@ class EditActivity : SahlActivity() {
         }
         val emails = (0 until emailsBox.childCount).map { (emailsBox.getChildAt(it).tag as EditText).text.toString().trim() }
             .filter { it.isNotEmpty() }
+        val events = (0 until eventsBox.childCount).mapNotNull {
+            val pair = eventsBox.getChildAt(it).tag as? Pair<*, *> ?: return@mapNotNull null
+            @Suppress("UNCHECKED_CAST")
+            val getDate = pair.first as () -> String
+            val sp = pair.second as Spinner
+            val d = getDate().trim()
+            if (d.isEmpty()) null else CustomEvent(d, eventTypes[sp.selectedItemPosition.coerceIn(0, 1)])
+        }
         if (name.isBlank() && phones.isEmpty()) { toast(R.string.name_required); return }
         val acc = account; val raw = rawId; val otherRaws = otherRawIds; val bd = birthday; val gids = groupIds.toSet(); val ph = photo
         val company = companyEt.text.toString(); val note = noteEt.text.toString()
+        val jobTitle = jobTitleEt.text.toString(); val nickname = nicknameEt.text.toString()
+        val address = addressEt.text.toString(); val website = websiteEt.text.toString()
         Thread {
-            val id = Repo.save(this, raw, acc, name, phones, emails, bd, company, note, gids, ph, otherRaws)
+            val id = Repo.save(this, raw, acc, name, phones, emails, bd, company, note, gids, ph, otherRaws,
+                jobTitle, nickname, address, website, events)
             runOnUiThread {
                 if (id == null) { toast(R.string.save_failed); return@runOnUiThread }
                 toast(R.string.saved)
