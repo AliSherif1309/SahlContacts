@@ -36,10 +36,7 @@ class DetailActivity : SahlActivity() {
     private fun load() {
         Thread {
             val f = try { Repo.full(this, id, false) } catch (e: Exception) { null }
-            val photo = try {
-                ContactsContract.Contacts.openContactPhotoInputStream(contentResolver,
-                    ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, id), true)?.use { BitmapFactory.decodeStream(it) }
-            } catch (e: Exception) { null }
+            val photo = Thumbs.decodeContactPhoto(this, id, px(160))
             val calls = if (f == null) emptyList() else Union.history(this, f.phones.map { it.number }, 30)
             val texts = if (f == null) emptyList() else Union.messages(this, f.phones.map { it.number }, 30)
             val groupNames = try {
@@ -242,13 +239,15 @@ class DetailActivity : SahlActivity() {
 
     private fun loc() = resources.configuration.locales[0]
 
-    private fun parseBirthday(s: String): LocalDate? = try {
-        LocalDate.parse(if (s.startsWith("--")) "2000" + s.drop(1) else s)
-    } catch (e: Exception) { null }
+    private fun parseBirthday(s: String): LocalDate? {
+        val parsed = Norm.parseDate(s) ?: return null
+        return try { LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third) } catch (e: Exception) { null }
+    }
 
     private fun prettyDate(s: String): String {
-        val d = parseBirthday(s) ?: return s
-        return d.format(DateTimeFormatter.ofPattern(if (s.startsWith("--")) "d MMMM" else "d MMMM yyyy", loc()))
+        val parsed = Norm.parseDate(s) ?: return s
+        val d = try { LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third) } catch (e: Exception) { return s }
+        return d.format(DateTimeFormatter.ofPattern(if (parsed.first == null) "d MMMM" else "d MMMM yyyy", loc()))
     }
 
     /** " · in 12 days" or " · today" */

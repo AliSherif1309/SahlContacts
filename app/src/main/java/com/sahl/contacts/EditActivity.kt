@@ -113,9 +113,7 @@ class EditActivity : SahlActivity() {
             for (e in f.emails) addEmail(e)
             for (ev in f.events) addEvent(ev.date, ev.type)
             birthday = f.birthday; groupIds = f.groupIds.toMutableSet()
-            ContactsContract.Contacts.openContactPhotoInputStream(contentResolver,
-                android.content.ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, f.id), true)
-                ?.use { BitmapFactory.decodeStream(it) }?.let { showPhoto(it) }
+            Thumbs.decodeContactPhoto(this, f.id, px(120))?.let { showPhoto(it) }
         } else {
             account = acc.first()
             // Opened from another app: "Add to contacts"
