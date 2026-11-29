@@ -208,6 +208,40 @@ object Norm {
         section == "#" -> 2
         else -> 1
     }
+
+    /** Parses ISO (--MM-DD, YYYY-MM-DD), slash/dot/dash (DD/MM/YYYY, MM/DD/YYYY), or compact YYYYMMDD into (year?, month, day). */
+    fun parseDate(raw: String): Triple<Int?, Int, Int>? {
+        val s = text(raw).trim().substringBefore('T').substringBefore(' ')
+        if (s.isEmpty()) return null
+        var y: Int? = null; val m: Int; val d: Int
+        when {
+            s.startsWith("--") -> {
+                val p = s.drop(2).split('-', '/', '.')
+                if (p.size != 2) return null
+                m = p[0].toIntOrNull() ?: return null
+                d = p[1].toIntOrNull() ?: return null
+            }
+            s.length == 8 && s.all { it in '0'..'9' } -> {
+                y = s.substring(0, 4).toIntOrNull() ?: return null
+                m = s.substring(4, 6).toIntOrNull() ?: return null
+                d = s.substring(6, 8).toIntOrNull() ?: return null
+            }
+            else -> {
+                val p = s.split('-', '/', '.')
+                if (p.size != 3) return null
+                val a = p[0].toIntOrNull() ?: return null
+                val b = p[1].toIntOrNull() ?: return null
+                val c = p[2].toIntOrNull() ?: return null
+                if (p[0].length == 4) {
+                    y = a; m = b; d = c
+                } else if (p[2].length == 4) {
+                    y = c
+                    if (a <= 12 && b > 12) { m = a; d = b } else { d = a; m = b }
+                } else return null
+            }
+        }
+        return if (m in 1..12 && d in 1..31) Triple(y, m, d) else null
+    }
 }
 
 /** Small async thumbnail loader with a memory cache. */
@@ -235,6 +269,25 @@ object Thumbs {
     }
 
     fun clear() = cache.evictAll()
+
+    /** Sampled decode for full-res contact photos to prevent OOM on large synced images. */
+    fun decodeContactPhoto(c: Context, contactId: Long, reqPx: Int = 512): Bitmap? {
+        val uri = android.content.ContentUris.withAppendedId(android.provider.ContactsContract.Contacts.CONTENT_URI, contactId)
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            c.contentResolver.let { cr ->
+                android.provider.ContactsContract.Contacts.openContactPhotoInputStream(cr, uri, true)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+                var sample = 1
+                val maxSide = maxOf(opts.outWidth, opts.outHeight)
+                if (maxSide > 0 && reqPx > 0) while (maxSide / sample > reqPx) sample *= 2
+                android.provider.ContactsContract.Contacts.openContactPhotoInputStream(cr, uri, true)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+            }
+        } catch (e: Exception) { null }
+    }
 }
 
 /** Base for every screen: Sahl theme, font and small view helpers. */

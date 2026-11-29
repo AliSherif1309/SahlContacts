@@ -87,9 +87,8 @@ object Birthdays {
         c.contentResolver.query(Data.CONTENT_URI, arrayOf(Data.CONTACT_ID, Data.DISPLAY_NAME, Event.START_DATE),
             "${Data.MIMETYPE}=? AND ${Event.TYPE}=?", arrayOf(Event.CONTENT_ITEM_TYPE, Event.TYPE_BIRTHDAY.toString()), null)?.use {
             while (it.moveToNext()) {
-                val s = it.getString(2) ?: continue
-                val md = s.trim().let { d -> if (d.startsWith("--")) d.drop(2) else d.drop(5) }   // "MM-dd"
-                if (md.take(5) == "%02d-%02d".format(now.monthValue, now.dayOfMonth))
+                val parsed = Norm.parseDate(it.getString(2) ?: continue) ?: continue
+                if (parsed.second == now.monthValue && parsed.third == now.dayOfMonth)
                     out[it.getLong(0)] = it.getString(1) ?: ""
             }
         }
@@ -197,7 +196,9 @@ class FavWidget : AppWidgetProvider() {
                         val num = p.numbers.firstOrNull()
                         val tapIntent = when {
                             action == "whatsapp" && num != null -> Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${Norm.international(num, cc)}"))
-                            action == "call" && num != null -> Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num)))
+                            action == "call" && num != null -> if (Union.hasPhone(ctx))
+                                Intent("com.sahl.phone.action.CALL").setPackage("com.sahl.phone").putExtra("number", num).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                else Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num)))
                             else -> Intent(ctx, DetailActivity::class.java).putExtra("id", p.id)
                         }
                         rv.setOnClickPendingIntent(slots[i], PendingIntent.getActivity(ctx, 300 + i, tapIntent,
