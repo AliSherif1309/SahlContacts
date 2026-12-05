@@ -36,4 +36,6 @@ android {
 }
 dependencies {
     implementation("com.google.zxing:core:3.5.3") // QR code generation only
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
