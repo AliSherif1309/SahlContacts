@@ -1,10 +1,14 @@
 package com.sahl.contacts
 
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -125,65 +129,244 @@ object TrashStore {
 }
 
 class TrashActivity : SahlActivity() {
-    private lateinit var body: LinearLayout
+    private lateinit var headerCard: LinearLayout
+    private lateinit var listView: ListView
+    private lateinit var emptyView: LinearLayout
+    private lateinit var adapter: TrashAdapter
+    private var currentItems: List<TrashItem> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(col(R.color.bg)) }
         root.addView(header(getString(R.string.trash), true))
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(16), px(8), px(16), px(32)) }
-        root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // 30-day retention header card with bulk Restore All / Empty Trash pills
+        headerCard = card().apply {
+            background = round(col(R.color.card), 20f, col(R.color.line))
+            setPadding(px(16), px(14), px(16), px(14))
+            visibility = View.GONE
+            addView(text(getString(R.string.trash_hint), 13f, col(R.color.sub)).apply {
+                setLineSpacing(0f, 1.15f)
+                setPadding(0, 0, 0, px(12))
+            })
+            val topBtns = LinearLayout(this@TrashActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            topBtns.addView(
+                pillButton(getString(R.string.restore_all), PillStyle.PRIMARY) { confirmRestoreAll() },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8) }
+            )
+            topBtns.addView(
+                pillButton(getString(R.string.empty_trash), PillStyle.OUTLINED, danger = true) { confirmEmptyTrash() },
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            addView(topBtns, LinearLayout.LayoutParams(-1, -2))
+        }
+        root.addView(headerCard, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = px(16); marginEnd = px(16); topMargin = px(4); bottomMargin = px(6)
+        })
+
+        val content = FrameLayout(this)
+        adapter = TrashAdapter()
+        listView = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+            selector = ColorDrawable(0)
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+            setPadding(px(16), px(4), px(16), px(28))
+            this.adapter = this@TrashActivity.adapter
+        }
+        content.addView(listView, FrameLayout.LayoutParams(-1, -1))
+
+        emptyView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(px(32), px(32), px(32), px(32))
+            visibility = View.GONE
+            val icWrap = FrameLayout(this@TrashActivity).apply {
+                background = oval(col(R.color.tonal))
+                addView(icon(R.drawable.ic_delete, col(R.color.emerald), 30), FrameLayout.LayoutParams(px(30), px(30), Gravity.CENTER))
+            }
+            addView(icWrap, LinearLayout.LayoutParams(px(72), px(72)))
+            addView(text(getString(R.string.trash_empty), 17f, col(R.color.text), true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, px(16), 0, px(6))
+            })
+            addView(text(getString(R.string.trash_hint), 13.5f, col(R.color.sub)).apply {
+                gravity = Gravity.CENTER
+                setLineSpacing(0f, 1.2f)
+            })
+        }
+        content.addView(emptyView, FrameLayout.LayoutParams(-1, -1))
+
+        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        render()
+        load()
     }
 
-    private fun render() {
-        body.removeAllViews()
-        val items = TrashStore.list(this)
-        if (items.isEmpty()) {
-            body.addView(text(getString(R.string.trash_empty), 16f, col(R.color.sub)).apply {
-                gravity = Gravity.CENTER; setPadding(0, px(40), 0, 0)
-            })
-            return
-        }
-        body.addView(text(getString(R.string.trash_hint), 13f, col(R.color.sub)).apply { setPadding(px(4), 0, px(4), px(10)) })
-        val topBtns = LinearLayout(this)
-        topBtns.addView(Button(this).apply {
-            text = getString(R.string.restore_all); typeface = font
-            setOnClickListener {
-                Thread {
-                    for (x in items) TrashStore.restore(this@TrashActivity, x)
-                    runOnUiThread { toast(R.string.restored); render() }
-                }.start()
-            }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8) })
-        topBtns.addView(Button(this).apply {
-            text = getString(R.string.empty_trash); typeface = font; setTextColor(col(R.color.danger))
-            setOnClickListener { TrashStore.clear(this@TrashActivity); render() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        body.addView(topBtns)
-
-        val now = System.currentTimeMillis()
-        for (item in items) {
-            val daysLeft = (30L - (now - item.deletedAt) / 86_400_000L).coerceIn(1L, 30L).toInt()
-            val c = card()
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            texts.addView(text(item.name.ifBlank { item.phones.firstOrNull()?.number ?: "" }, 16f, col(R.color.text), true))
-            val sub = listOfNotNull(item.phones.firstOrNull()?.number, getString(R.string.days_left, daysLeft)).joinToString(" · ")
-            texts.addView(text(sub, 12f, col(R.color.sub)))
-            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(text(getString(R.string.restore), 14f, col(R.color.emerald), true).apply {
-                background = round(col(R.color.tonal), 14f); setPadding(px(12), px(8), px(12), px(8))
-                setOnClickListener {
-                    Thread {
-                        val ok = TrashStore.restore(this@TrashActivity, item) != null
-                        runOnUiThread { if (ok) toast(R.string.restored); render() }
-                    }.start()
+    private fun load() {
+        runBg(
+            work = { TrashStore.list(this) },
+            onUi = { items ->
+                currentItems = items
+                if (items.isEmpty()) {
+                    headerCard.visibility = View.GONE
+                    listView.visibility = View.GONE
+                    emptyView.visibility = View.VISIBLE
+                    adapter.submit(emptyList())
+                } else {
+                    headerCard.visibility = View.VISIBLE
+                    emptyView.visibility = View.GONE
+                    listView.visibility = View.VISIBLE
+                    adapter.submit(items)
                 }
-            }.press(14f))
-            c.addView(row)
-            body.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+            }
+        )
+    }
+
+    private fun confirmRestoreAll() {
+        val snapshot = currentItems
+        if (snapshot.isEmpty()) return
+        sahlAlertDialog(
+            title = getString(R.string.restore_all),
+            message = snapshot.take(6).joinToString("\n") { it.name.ifBlank { it.phones.firstOrNull()?.number ?: "" } },
+            positiveText = getString(R.string.restore_all),
+            onPositive = {
+                runBg(
+                    work = {
+                        for (x in snapshot) TrashStore.restore(this, x)
+                        Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
+                        FavWidget.refresh(this)
+                    },
+                    onUi = {
+                        toast(R.string.restored)
+                        load()
+                    }
+                )
+            },
+            negativeText = getString(R.string.cancel)
+        )
+    }
+
+    private fun confirmEmptyTrash() {
+        if (currentItems.isEmpty()) return
+        sahlAlertDialog(
+            title = getString(R.string.empty_trash),
+            message = getString(R.string.trash_hint),
+            positiveText = getString(R.string.empty_trash),
+            dangerPositive = true,
+            onPositive = {
+                runBg(
+                    work = { TrashStore.clear(this) },
+                    onUi = { load() }
+                )
+            },
+            negativeText = getString(R.string.cancel)
+        )
+    }
+
+    private fun restoreOne(item: TrashItem, btn: View) {
+        btn.isEnabled = false
+        runBg(
+            work = {
+                val ok = TrashStore.restore(this, item) != null
+                if (ok) {
+                    Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
+                    FavWidget.refresh(this)
+                }
+                ok
+            },
+            onUi = { ok ->
+                if (ok) toast(R.string.restored)
+                load()
+            }
+        )
+    }
+
+    private inner class TrashAdapter : BaseAdapter() {
+        private var items: List<TrashItem> = emptyList()
+        private var nowMs: Long = System.currentTimeMillis()
+
+        fun submit(list: List<TrashItem>) {
+            items = list
+            nowMs = System.currentTimeMillis()
+            notifyDataSetChanged()
+        }
+
+        override fun getCount() = items.size
+        override fun getItem(position: Int) = items[position]
+        override fun getItemId(position: Int) = items[position].uid.hashCode().toLong()
+
+        private inner class Holder(
+            val avatarTv: TextView,
+            val nameTv: TextView,
+            val subTv: TextView,
+            val restoreBtn: TextView
+        )
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val wrap: FrameLayout
+            val holder: Holder
+            if (convertView == null) {
+                val c = card().apply {
+                    background = round(col(R.color.card), 20f, col(R.color.line))
+                    setPadding(px(14), px(12), px(12), px(12))
+                }
+                val row = LinearLayout(this@TrashActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val avatarTv = text("", 15f, 0xFFFFFFFF.toInt(), true).apply { gravity = Gravity.CENTER }
+                val texts = LinearLayout(this@TrashActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPaddingRelative(px(12), 0, px(8), 0)
+                }
+                val nameTv = text("", 15.5f, col(R.color.text), true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val subTv = text("", 12.5f, col(R.color.sub)).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, px(2), 0, 0)
+                }
+                texts.addView(nameTv)
+                texts.addView(subTv)
+                val restoreBtn = pillButton(getString(R.string.restore), PillStyle.TONAL) {}.apply {
+                    minHeight = px(38)
+                    textSize = 13.5f
+                    setPadding(px(14), px(6), px(14), px(6))
+                }
+                row.addView(avatarTv, LinearLayout.LayoutParams(px(40), px(40)))
+                row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(restoreBtn, LinearLayout.LayoutParams(-2, -2))
+                c.addView(row)
+                wrap = FrameLayout(this@TrashActivity).apply {
+                    setPadding(0, px(5), 0, px(5))
+                    addView(c, FrameLayout.LayoutParams(-1, -2))
+                }
+                holder = Holder(avatarTv, nameTv, subTv, restoreBtn)
+                wrap.tag = holder
+            } else {
+                wrap = convertView as FrameLayout
+                holder = wrap.tag as Holder
+            }
+
+            val item = items[position]
+            val displayName = item.name.ifBlank { item.phones.firstOrNull()?.number ?: "" }
+            val daysLeft = (30L - (nowMs - item.deletedAt) / 86_400_000L).coerceIn(1L, 30L).toInt()
+            holder.avatarTv.background = oval(avatarColor(displayName))
+            holder.avatarTv.text = Norm.section(displayName).let { if (it == "#") displayName.take(1) else it }
+            holder.nameTv.text = displayName
+            holder.subTv.text = listOfNotNull(
+                item.phones.firstOrNull()?.number,
+                getString(R.string.days_left, daysLeft)
+            ).joinToString(" · ")
+            holder.restoreBtn.isEnabled = true
+            holder.restoreBtn.setOnClickListener { restoreOne(item, holder.restoreBtn) }
+            return wrap
         }
     }
 }

@@ -1,28 +1,43 @@
 package com.sahl.contacts
 
-import android.app.AlertDialog
-import android.content.ContentUris
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.widget.*
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Toast
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 class DetailActivity : SahlActivity() {
     private var id = 0L
-    private var msgs: List<Union.MsgRow> = emptyList()
     private var showAll = false
     private lateinit var root: LinearLayout
+
+    private data class Loaded(
+        val full: Full?,
+        val photo: Bitmap?,
+        val calls: List<Union.CallRow>,
+        val texts: List<Union.MsgRow>,
+        val groupNames: List<String>
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,65 +46,151 @@ class DetailActivity : SahlActivity() {
         setContentView(root)
     }
 
-    override fun onResume() { super.onResume(); load() }
-
-    private fun load() {
-        Thread {
-            val f = try { Repo.full(this, id, false) } catch (e: Exception) { null }
-            val photo = Thumbs.decodeContactPhoto(this, id, px(160))
-            val calls = if (f == null) emptyList() else Union.history(this, f.phones.map { it.number }, 30)
-            val texts = if (f == null) emptyList() else Union.messages(this, f.phones.map { it.number }, 30)
-            val groupNames = try {
-                if (f == null || f.groupIds.isEmpty()) emptyList()
-                else Repo.groups(this).filter { (_, ids) -> ids.any { it in f.groupIds } }.keys.toList()
-            } catch (e: Exception) { emptyList() }
-            runOnUiThread { if (f == null) finish() else { msgs = texts; build(f, photo, calls, groupNames) } }
-        }.start()
+    override fun onResume() {
+        super.onResume()
+        load()
     }
 
-    private fun build(f: Full, photo: Bitmap?, calls: List<Union.CallRow>, groupNames: List<String>) {
+    private fun load() {
+        val photoReq = px(160)
+        runBg(
+            work = {
+                val f = try { Repo.full(this, id, false) } catch (_: Exception) { null }
+                val photo = if (f != null) Thumbs.decodeContactPhoto(this, id, photoReq) else null
+                val calls = if (f == null) emptyList() else Union.history(this, f.phones.map { it.number }, 30)
+                val texts = if (f == null) emptyList() else Union.messages(this, f.phones.map { it.number }, 30)
+                val groupNames = try {
+                    if (f == null || f.groupIds.isEmpty()) emptyList()
+                    else Repo.groups(this).filter { (_, ids) -> ids.any { it in f.groupIds } }.keys.toList()
+                } catch (_: Exception) { emptyList() }
+                Loaded(f, photo, calls, texts, groupNames)
+            },
+            onUi = { data ->
+                if (data.full == null) finish()
+                else build(data.full, data.photo, data.calls, data.texts, data.groupNames)
+            }
+        )
+    }
+
+    private fun build(
+        f: Full,
+        photo: Bitmap?,
+        calls: List<Union.CallRow>,
+        msgs: List<Union.MsgRow>,
+        groupNames: List<String>
+    ) {
         root.removeAllViews()
         root.addView(header("", true, listOf(
             (if (f.starred) R.drawable.ic_star else R.drawable.ic_star_border) to {
-                Thread { Repo.setStar(this, f.id, !f.starred); runOnUiThread { FavWidget.refresh(this); load() } }.start()
+                runBg(
+                    work = { Repo.setStar(this, f.id, !f.starred); FavWidget.refresh(this) },
+                    onUi = { load() }
+                )
             },
             R.drawable.ic_edit to { startActivity(Intent(this, EditActivity::class.java).putExtra("id", f.id)) },
             R.drawable.ic_more to { menu(f) }
         )))
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(16), px(4), px(16), px(40)) }
-        root.addView(ScrollView(this).apply { addView(body); isVerticalScrollBarEnabled = false }, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // Hero
-        val (av, iv, letter) = avatar(116)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(16), px(4), px(16), px(36))
+        }
+        root.addView(
+            ScrollView(this).apply { addView(body); isVerticalScrollBarEnabled = false },
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
+        // ── Profile Header Card ──
+        val heroCard = borderedCard().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(px(16), px(20), px(16), px(16))
+        }
+
+        // Avatar with subtle gold ring
+        val ring = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0)
+                setStroke(px(2), col(R.color.gold))
+            }
+            setPadding(px(3), px(3), px(3), px(3))
+        }
+        val (av, iv, letter) = avatar(104)
         av.background = oval(avatarColor(f.name))
         letter.text = Norm.section(f.name).let { if (it == "#") f.name.take(1) else it }
         if (photo != null) { iv.setImageBitmap(photo); letter.visibility = View.GONE }
-        body.addView(av, LinearLayout.LayoutParams(px(116), px(116)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        body.addView(text(f.name, 26f, col(R.color.text), true).apply {
-            gravity = Gravity.CENTER; setPadding(0, px(14), 0, px(10))
-            setLineSpacing(px(6).toFloat(), 1f)
+        ring.addView(av, FrameLayout.LayoutParams(px(104), px(104), Gravity.CENTER))
+        heroCard.addView(ring, LinearLayout.LayoutParams(px(110), px(110)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+
+        // Name
+        heroCard.addView(text(f.name, 25f, col(R.color.text), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, px(12), 0, px(4))
+            setLineSpacing(px(4).toFloat(), 1f)
             if (Build.VERSION.SDK_INT >= 28) isFallbackLineSpacing = true
         })
-        val sub = listOfNotNull(
-            listOfNotNull(f.jobTitle?.takeIf { it.isNotBlank() }, f.company?.takeIf { it.isNotBlank() }).joinToString(" · ").takeIf { it.isNotBlank() },
-            if (Vault.isHidden(this, f.lookup)) getString(R.string.hidden_short) else null
-        ).joinToString(" · ")
-        if (sub.isNotEmpty()) body.addView(text(sub, 14f, col(R.color.sub)).apply { gravity = Gravity.CENTER; setPadding(0, px(2), 0, 0) })
 
-        // Smart summary: how often you talk
-        if (calls.isNotEmpty()) {
-            body.addView(text(getString(R.string.talk_summary, calls.size, relDay(calls.first().date)), 13f, col(R.color.emerald)).apply {
-                gravity = Gravity.CENTER; setPadding(0, px(6), 0, 0)
+        // Org / Job title subtitle
+        val orgSub = listOfNotNull(
+            f.jobTitle?.takeIf { it.isNotBlank() },
+            f.company?.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        if (orgSub.isNotEmpty()) {
+            heroCard.addView(text(orgSub, 14f, col(R.color.sub)).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, px(2), 0, px(4))
             })
         }
 
-        // Quick actions
+        // Country & Hidden badges
         val first = f.phones.firstOrNull()?.number
-        val actions = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, px(20), 0, px(8)) }
-        fun action(ic: Int, label: Int, enabled: Boolean, go: () -> Unit) {
-            val b = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; alpha = if (enabled) 1f else 0.4f }
-            b.addView(iconButton(ic, col(R.color.tonal), col(R.color.emerald), 56, 24) { if (enabled) go() })
-            b.addView(text(getString(label), 12f, col(R.color.text)).apply { gravity = Gravity.CENTER; setPadding(0, px(6), 0, 0) })
+        val primaryCountry = first?.let { Countries.of(it, Sahl.countryCode(this), rtl) }
+        val isHidden = Vault.isHidden(this, f.lookup)
+        if (primaryCountry != null || isHidden) {
+            val badgeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, px(4), 0, px(2))
+            }
+            if (primaryCountry != null) {
+                badgeRow.addView(badge(primaryCountry, col(R.color.emerald), col(R.color.tonal), col(R.color.line)),
+                    LinearLayout.LayoutParams(-2, -2).apply { if (isHidden) marginEnd = px(6) })
+            }
+            if (isHidden) {
+                badgeRow.addView(badge(getString(R.string.hidden_short), col(R.color.emerald), col(R.color.tonal), col(R.color.gold)))
+            }
+            heroCard.addView(badgeRow)
+        }
+
+        // Smart summary: how often you talk
+        if (calls.isNotEmpty()) {
+            heroCard.addView(text(getString(R.string.talk_summary, calls.size, relDay(calls.first().date)), 12.5f, col(R.color.emerald), true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, px(6), 0, 0)
+            })
+        }
+
+        // Compact horizontal action bar: Call, SMS, WhatsApp, Email, Share
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, px(16), 0, px(2))
+        }
+        fun action(ic: Int, labelRes: Int, enabled: Boolean, go: () -> Unit) {
+            val b = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                alpha = if (enabled) 1f else 0.38f
+            }
+            val btn = iconButton(ic, col(R.color.tonal), col(R.color.emerald), 48, 21) { if (enabled) go() }
+            if (!enabled) { btn.isClickable = false; btn.isFocusable = false }
+            b.addView(btn)
+            b.addView(text(getString(labelRes), 11.5f, col(R.color.text)).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(px(2), px(5), px(2), 0)
+            })
             actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
         action(R.drawable.ic_call, R.string.call, first != null) { Union.call(this, first!!) }
@@ -100,65 +201,82 @@ class DetailActivity : SahlActivity() {
                 Triple(R.drawable.ic_whatsapp, "${p.number} · ${typeLabel(p.type)}") { Actions.whatsapp(this, p.number) }
             })
         }
-        if (f.emails.isNotEmpty()) action(R.drawable.ic_mail, R.string.email, true) { Actions.email(this, f.emails[0]) }
-        else action(R.drawable.ic_share, R.string.share, true) { Actions.share(this, f.lookup) }
-        body.addView(actions)
+        action(R.drawable.ic_mail, R.string.email, f.emails.isNotEmpty()) {
+            if (f.emails.size == 1) Actions.email(this, f.emails[0])
+            else sheet(getString(R.string.email), f.emails.map { e ->
+                Triple(R.drawable.ic_mail, e) { Actions.email(this, e) }
+            })
+        }
+        action(R.drawable.ic_share, R.string.share, true) { Actions.share(this, f.lookup) }
+        heroCard.addView(actions, LinearLayout.LayoutParams(-1, -2))
+        body.addView(heroCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4) })
 
-        // Numbers
-        if (f.phones.isNotEmpty()) {
-            val card = section(body)
-            for ((i, p) in f.phones.withIndex()) {
-                if (i > 0) card.addView(divider())
+        // ── Numbers & Emails Card ──
+        if (f.phones.isNotEmpty() || f.emails.isNotEmpty()) {
+            val contactCard = section(body)
+            var rowCount = 0
+            for (p in f.phones) {
+                if (rowCount++ > 0) contactCard.addView(divider())
                 val row = LinearLayout(this).apply {
-                    gravity = Gravity.CENTER_VERTICAL; setPadding(px(4), px(10), px(4), px(10))
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(px(4), px(10), px(4), px(10))
                     setOnClickListener { Union.call(this@DetailActivity, p.number) }
                     setOnLongClickListener { Actions.copy(this@DetailActivity, p.number); true }
                 }.press(14f)
-                row.addView(icon(R.drawable.ic_call, col(R.color.sub), 20))
-                val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(16), 0, 0, 0) }
-                texts.addView(text(p.number, 17f).apply { textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START })
+                row.addView(icon(R.drawable.ic_call, col(R.color.emerald), 20))
+                val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, px(8), 0) }
+                texts.addView(text(p.number, 16.5f, col(R.color.text), true).apply {
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                })
                 texts.addView(text(typeLabel(p.type) + countryOf(p.number), 12f, col(R.color.sub)))
                 row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(iconButton(R.drawable.ic_chat, 0, col(R.color.emerald), 40, 20) { Union.sms(this, p.number) })
                 row.addView(iconButton(R.drawable.ic_whatsapp, 0, col(R.color.emerald), 40, 20) { Actions.whatsapp(this, p.number) })
-                card.addView(row)
+                contactCard.addView(row)
+            }
+            for (e in f.emails) {
+                if (rowCount++ > 0) contactCard.addView(divider())
+                contactCard.addView(infoRow(R.drawable.ic_mail, e, getString(R.string.email)) { Actions.email(this, e) }
+                    .apply { setOnLongClickListener { Actions.copy(this@DetailActivity, e); true } })
             }
         }
-        if (f.emails.isNotEmpty()) {
-            val card = section(body)
-            for (e in f.emails) card.addView(infoRow(R.drawable.ic_mail, e, getString(R.string.email)) { Actions.email(this, e) }
-                .apply { setOnLongClickListener { Actions.copy(this@DetailActivity, e); true } })
+
+        // ── Birthday & Event Countdowns Card ──
+        val dateEntries = ArrayList<Pair<String, String>>()
+        val bday = f.birthday
+        if (!bday.isNullOrBlank()) dateEntries.add(bday to getString(R.string.birthday))
+        for (ev in f.events) {
+            val lbl = if (ev.type == ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY) {
+                getString(R.string.anniversary)
+            } else {
+                ev.label ?: getString(R.string.events)
+            }
+            dateEntries.add(ev.date to lbl)
+        }
+        if (dateEntries.isNotEmpty()) {
+            val datesCard = section(body, getString(if (f.events.isNotEmpty()) R.string.events else R.string.birthday))
+            dateEntries.forEachIndexed { i, (rawDate, lbl) ->
+                if (i > 0) datesCard.addView(divider())
+                datesCard.addView(dateCountdownRow(rawDate, lbl))
+            }
         }
 
-        // About
+        // ── About / Details Card ──
         val info = ArrayList<View>()
         val nick = f.nickname
         if (!nick.isNullOrBlank()) info.add(infoRow(R.drawable.ic_person, nick, getString(R.string.nickname), null))
-        val bday = f.birthday
-        if (!bday.isNullOrBlank()) info.add(infoRow(R.drawable.ic_cake, prettyDate(bday), getString(R.string.birthday) + untilBirthday(bday), null))
-        for (ev in f.events) {
-            val lbl = if (ev.type == ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY) getString(R.string.anniversary) else (ev.label ?: getString(R.string.events))
-            info.add(infoRow(R.drawable.ic_cake, prettyDate(ev.date), lbl + untilBirthday(ev.date), null))
-        }
-        val company = f.company
-        val jobTitle = f.jobTitle
-        val orgText = listOfNotNull(jobTitle?.takeIf { it.isNotBlank() }, company?.takeIf { it.isNotBlank() }).joinToString(" · ")
-        if (orgText.isNotEmpty()) info.add(infoRow(R.drawable.ic_work, orgText, getString(R.string.company), null))
+        if (orgSub.isNotEmpty()) info.add(infoRow(R.drawable.ic_work, orgSub, getString(R.string.company), null))
         val addr = f.address
         if (!addr.isNullOrBlank()) info.add(infoRow(R.drawable.ic_label, addr, getString(R.string.address)) {
-            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q=" + android.net.Uri.encode(addr)))) } catch (e: Exception) { }
+            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q=" + android.net.Uri.encode(addr)))) } catch (_: Exception) { }
         }.apply { setOnLongClickListener { Actions.copy(this@DetailActivity, addr); true } })
         val web = f.website
         if (!web.isNullOrBlank()) info.add(infoRow(R.drawable.ic_share, web, getString(R.string.website)) {
             val url = if (web.startsWith("http://") || web.startsWith("https://")) web else "https://$web"
-            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (e: Exception) { }
+            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (_: Exception) { }
         }.apply { setOnLongClickListener { Actions.copy(this@DetailActivity, web); true } })
         if (groupNames.isNotEmpty()) info.add(infoRow(R.drawable.ic_label, groupNames.joinToString(" · "), getString(R.string.groups), null))
-        val kitDays = KeepInTouch.cadence(this, f.id)
-        if (kitDays > 0) {
-            val kitLabel = when (kitDays) { 7 -> R.string.checkin_weekly; 14 -> R.string.checkin_biweekly; else -> R.string.checkin_monthly }
-            info.add(infoRow(R.drawable.ic_bell, getString(kitLabel), getString(R.string.keep_in_touch)) { pickKeepInTouch(f) })
-        }
         val note = f.note
         if (!note.isNullOrBlank()) info.add(infoRow(R.drawable.ic_note, note, getString(R.string.note), null))
         if (info.isNotEmpty()) {
@@ -166,7 +284,19 @@ class DetailActivity : SahlActivity() {
             info.forEachIndexed { i, v -> if (i > 0) card.addView(divider()); card.addView(v) }
         }
 
-        // People timeline: calls (Sahl Phone) and messages (Sahl Messages) together
+        // ── Keep-in-Touch Cadence Card ──
+        val kitDays = KeepInTouch.cadence(this, f.id)
+        val kitLabel = getString(when (kitDays) {
+            7 -> R.string.checkin_weekly
+            14 -> R.string.checkin_biweekly
+            30 -> R.string.checkin_monthly
+            else -> R.string.checkin_off
+        })
+        val kitCard = section(body)
+        val (kitRow, _) = pickerRow(getString(R.string.keep_in_touch), kitLabel) { pickKeepInTouch(f) }
+        kitCard.addView(kitRow)
+
+        // ── Unified Sahl Phone + Messages Timeline Card ──
         data class Ev(val date: Long, val icon: Int, val color: Int, val title: String, val detail: String, val go: (() -> Unit)?)
         val events = ArrayList<Ev>()
         for (c in calls) {
@@ -177,52 +307,122 @@ class DetailActivity : SahlActivity() {
             }
             events.add(Ev(c.date, ic, color, getString(lbl), if (c.duration > 0) dur(c.duration) else "", null))
         }
-        for (m in msgs) events.add(Ev(m.date, R.drawable.ic_chat, if (m.incoming) col(R.color.sub) else col(R.color.emerald),
-            getString(if (m.incoming) R.string.t_in_msg else R.string.t_out_msg), m.body.replace('\n', ' ')) { Union.sms(this, m.number) })
+        for (m in msgs) {
+            events.add(Ev(
+                m.date,
+                R.drawable.ic_chat,
+                if (m.incoming) col(R.color.sub) else col(R.color.emerald),
+                getString(if (m.incoming) R.string.t_in_msg else R.string.t_out_msg),
+                m.body.replace('\n', ' ')
+            ) { Union.sms(this, m.number) })
+        }
         events.sortByDescending { it.date }
         if (events.isNotEmpty()) {
             val card = section(body, getString(R.string.timeline))
             var lastDay = ""
             for (e in events.take(if (showAll) 60 else 8)) {
                 val day = relDay(e.date)
-                if (day != lastDay) { lastDay = day; card.addView(text(day, 12f, col(R.color.sub), true).apply { setPaddingRelative(0, px(8), 0, px(2)) }) }
-                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(px(4), px(7), px(4), px(7)) }
+                if (day != lastDay) {
+                    lastDay = day
+                    card.addView(text(day, 12f, col(R.color.emerald), true).apply {
+                        setPaddingRelative(px(4), px(8), 0, px(2))
+                    })
+                }
+                val row = LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(px(4), px(7), px(4), px(7))
+                }
                 if (e.go != null) { row.setOnClickListener { e.go.invoke() }; row.press(12f) }
                 row.addView(icon(e.icon, e.color, 18))
                 val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, px(8), 0) }
-                t.addView(text(e.title, 14f))
-                if (e.detail.isNotEmpty() && e.go != null) t.addView(text(e.detail, 13f, col(R.color.sub)).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+                t.addView(text(e.title, 14f, col(R.color.text), true))
+                if (e.detail.isNotEmpty() && e.go != null) {
+                    t.addView(text(e.detail, 13f, col(R.color.sub)).apply {
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
                 row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(text(listOf(if (e.go == null) e.detail else "", Instant.ofEpochMilli(e.date).atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("HH:mm", loc()))).filter { it.isNotEmpty() }.joinToString("  ·  "), 12f, col(R.color.sub)))
+                val meta = listOf(
+                    if (e.go == null) e.detail else "",
+                    Instant.ofEpochMilli(e.date).atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("HH:mm", loc()))
+                ).filter { it.isNotEmpty() }.joinToString("  ·  ")
+                row.addView(text(meta, 12f, col(R.color.sub)))
                 card.addView(row)
             }
-            if (events.size > 8) card.addView(text(getString(if (showAll) R.string.show_less else R.string.show_all), 14f, col(R.color.emerald), true).apply {
-                gravity = Gravity.CENTER; setPadding(0, px(10), 0, px(4)); setOnClickListener { showAll = !showAll; load() }
-            }.press(12f))
+            if (events.size > 8) {
+                card.addView(
+                    pillButton(getString(if (showAll) R.string.show_less else R.string.show_all), PillStyle.TONAL) {
+                        showAll = !showAll
+                        build(f, photo, calls, msgs, groupNames)
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) }
+                )
+            }
         } else if (!Union.hasPhone(this) && f.phones.isNotEmpty()) {
-            body.addView(text(getString(R.string.get_phone_hint), 12f, col(R.color.sub)).apply { gravity = Gravity.CENTER; setPadding(0, px(18), 0, 0) })
+            body.addView(text(getString(R.string.get_phone_hint), 12.5f, col(R.color.sub)).apply {
+                gravity = Gravity.CENTER
+                setPadding(px(8), px(18), px(8), 0)
+            })
         }
     }
 
+    private fun borderedCard(): LinearLayout = card().apply {
+        background = round(col(R.color.card), 22f, col(R.color.line))
+    }
+
     private fun section(parent: LinearLayout, title: String? = null): LinearLayout {
-        if (title != null) parent.addView(label(title).apply { setPadding(px(8), px(18), 0, px(2)) })
-        val c = card()
-        parent.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
+        if (title != null) parent.addView(label(title).apply { setPaddingRelative(px(6), px(16), 0, px(4)) })
+        val c = borderedCard()
+        parent.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = if (title != null) px(4) else px(12) })
         return c
+    }
+
+    private fun badge(label: String, fg: Int, bg: Int, stroke: Int) = text(label, 12f, fg, true).apply {
+        background = round(bg, 12f, stroke)
+        setPadding(px(10), px(4), px(10), px(4))
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun dateCountdownRow(rawDate: String, caption: String): LinearLayout {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(4), px(10), px(4), px(10))
+        }
+        row.addView(icon(R.drawable.ic_cake, col(R.color.gold), 20))
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, px(8), 0) }
+        texts.addView(text(prettyDate(rawDate), 15.5f, col(R.color.text), true))
+        texts.addView(text(caption, 12f, col(R.color.sub)))
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        val days = daysUntil(rawDate)
+        if (days != null) {
+            val isToday = days == 0L
+            val labelText = if (isToday) getString(R.string.today) else getString(R.string.in_days, days.toInt())
+            row.addView(
+                badge(
+                    labelText,
+                    if (isToday) 0xFFFFFFFF.toInt() else col(R.color.emerald),
+                    if (isToday) col(R.color.emerald) else col(R.color.tonal),
+                    if (isToday) col(R.color.gold) else col(R.color.line)
+                )
+            )
+        }
+        return row
     }
 
     private fun divider(): View = View(this).apply {
         setBackgroundColor(col(R.color.line))
-        layoutParams = LinearLayout.LayoutParams(-1, 1).apply { marginStart = px(40) }
+        layoutParams = LinearLayout.LayoutParams(-1, 1).apply { marginStart = px(38) }
     }
 
     private fun infoRow(ic: Int, value: String, caption: String, go: (() -> Unit)?): LinearLayout {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(px(4), px(10), px(4), px(10)) }
         if (go != null) { row.setOnClickListener { go() }; row.press(14f) }
         row.addView(icon(ic, col(R.color.sub), 20))
-        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(16), 0, 0, 0) }
-        t.addView(text(value, 16f))
+        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, 0, 0) }
+        t.addView(text(value, 15.5f, col(R.color.text)))
         t.addView(text(caption, 12f, col(R.color.sub)))
         row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
         return row
@@ -241,23 +441,21 @@ class DetailActivity : SahlActivity() {
 
     private fun parseBirthday(s: String): LocalDate? {
         val parsed = Norm.parseDate(s) ?: return null
-        return try { LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third) } catch (e: Exception) { null }
+        return try { LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third) } catch (_: Exception) { null }
     }
 
     private fun prettyDate(s: String): String {
         val parsed = Norm.parseDate(s) ?: return s
-        val d = try { LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third) } catch (e: Exception) { return s }
+        val d = try { LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third) } catch (_: Exception) { return s }
         return d.format(DateTimeFormatter.ofPattern(if (parsed.first == null) "d MMMM" else "d MMMM yyyy", loc()))
     }
 
-    /** " · in 12 days" or " · today" */
-    private fun untilBirthday(s: String): String {
-        val d = parseBirthday(s) ?: return ""
+    private fun daysUntil(s: String): Long? {
+        val d = parseBirthday(s) ?: return null
         val today = LocalDate.now()
-        var next = try { d.withYear(today.year) } catch (e: Exception) { return "" }
+        var next = try { d.withYear(today.year) } catch (_: Exception) { return null }
         if (next.isBefore(today)) next = next.plusYears(1)
-        val days = java.time.temporal.ChronoUnit.DAYS.between(today, next)
-        return " · " + if (days == 0L) getString(R.string.today) else getString(R.string.in_days, days.toInt())
+        return ChronoUnit.DAYS.between(today, next)
     }
 
     private fun relDay(t: Long): String {
@@ -268,11 +466,6 @@ class DetailActivity : SahlActivity() {
             today.minusDays(1) -> getString(R.string.yesterday)
             else -> d.format(DateTimeFormatter.ofPattern("d MMM", loc()))
         }
-    }
-
-    private fun stamp(t: Long): String {
-        val z = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault())
-        return relDay(t) + "  " + z.format(DateTimeFormatter.ofPattern("HH:mm", loc()))
     }
 
     private fun dur(s: Long) = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
@@ -286,7 +479,8 @@ class DetailActivity : SahlActivity() {
             Triple(R.drawable.ic_visibility_off, getString(if (hidden) R.string.unhide else R.string.hide)) {
                 Vault.set(this, f.lookup, !hidden)
                 if (!hidden) Toast.makeText(this, R.string.hidden_note, Toast.LENGTH_LONG).show()
-                FavWidget.refresh(this); load()
+                FavWidget.refresh(this)
+                load()
             }
         )
         if (Build.VERSION.SDK_INT >= 26) {
@@ -297,16 +491,17 @@ class DetailActivity : SahlActivity() {
     }
 
     private fun pickKeepInTouch(f: Full) {
-        val opts = listOf(0 to R.string.checkin_off, 7 to R.string.checkin_weekly, 14 to R.string.checkin_biweekly, 30 to R.string.checkin_monthly)
-        val cur = KeepInTouch.cadence(this, f.id)
-        val sel = opts.indexOfFirst { it.first == cur }.coerceAtLeast(0)
-        AlertDialog.Builder(this).setTitle(R.string.keep_in_touch)
-            .setSingleChoiceItems(opts.map { getString(it.second) }.toTypedArray(), sel) { d, i ->
-                KeepInTouch.setCadence(this, f.id, opts[i].first)
-                d.dismiss()
-                load()
-            }
-            .setNegativeButton(R.string.cancel, null).show()
+        val opts = listOf(
+            "0" to getString(R.string.checkin_off),
+            "7" to getString(R.string.checkin_weekly),
+            "14" to getString(R.string.checkin_biweekly),
+            "30" to getString(R.string.checkin_monthly)
+        )
+        val cur = KeepInTouch.cadence(this, f.id).toString()
+        choiceSheet(getString(R.string.keep_in_touch), opts, cur) { v, _ ->
+            KeepInTouch.setCadence(this, f.id, v.toIntOrNull() ?: 0)
+            load()
+        }
     }
 
     private fun pinShortcut(f: Full) {
@@ -325,28 +520,77 @@ class DetailActivity : SahlActivity() {
     }
 
     private fun showQr(f: Full) {
-        val size = px(260)
-        val bmp = try { Qr.bitmap(Qr.mecard(f), size) } catch (e: Exception) { return }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(px(16), px(16), px(16), px(8))
-            addView(ImageView(this@DetailActivity).apply {
-                setImageBitmap(bmp); background = round(0xFFFFFFFF.toInt(), 18f); setPadding(px(12), px(12), px(12), px(12))
-            }, LinearLayout.LayoutParams(size + px(24), size + px(24)))
-            addView(text(getString(R.string.qr_hint), 13f, col(R.color.sub)).apply { gravity = Gravity.CENTER; setPadding(0, px(12), 0, 0) })
-        }
-        AlertDialog.Builder(this).setTitle(f.name).setView(box).setPositiveButton(android.R.string.ok, null).show()
+        val size = px(240)
+        runBg(
+            work = { try { Qr.bitmap(Qr.mecard(f), size) } catch (_: Exception) { null } },
+            onUi = { bmp ->
+                if (bmp == null) return@runBg
+                val d = Dialog(this)
+                d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+                val box = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    background = round(col(R.color.card), 26f, col(R.color.gold))
+                    setPadding(px(22), px(20), px(22), px(18))
+                    elevation = 8f * dp
+                }
+                box.addView(text(f.name, 19f, col(R.color.text), true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, px(14))
+                })
+                // Bright white quiet-zone container for reliable scanning in dark mode
+                val quietZone = FrameLayout(this).apply {
+                    background = round(0xFFFFFFFF.toInt(), 20f, col(R.color.line))
+                    setPadding(px(18), px(18), px(18), px(18))
+                    addView(ImageView(this@DetailActivity).apply {
+                        setImageBitmap(bmp)
+                    }, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+                }
+                box.addView(quietZone, LinearLayout.LayoutParams(-2, -2))
+                box.addView(text(getString(R.string.qr_hint), 13f, col(R.color.sub)).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(px(4), px(14), px(4), px(16))
+                })
+                box.addView(
+                    pillButton(getString(android.R.string.ok), PillStyle.PRIMARY) { d.dismiss() },
+                    LinearLayout.LayoutParams(-1, -2)
+                )
+                val wrap = FrameLayout(this).apply {
+                    setPadding(px(20), px(20), px(20), px(20))
+                    addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+                }
+                d.setContentView(wrap)
+                d.window?.let { w ->
+                    w.setBackgroundDrawable(ColorDrawable(0))
+                    w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    w.setGravity(Gravity.CENTER)
+                }
+                d.show()
+            }
+        )
     }
 
     private fun confirmDelete(f: Full) {
-        AlertDialog.Builder(this)
-            .setMessage(getString(R.string.delete_confirm, f.name))
-            .setPositiveButton(R.string.delete) { _, _ ->
-                TrashStore.save(this, f)
-                Repo.delete(this, f.id, f.lookup)
-                Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
-                toast(R.string.moved_to_trash)
-                finish()
-            }
-            .setNegativeButton(R.string.cancel, null).show()
+        sahlAlertDialog(
+            title = getString(R.string.delete),
+            message = getString(R.string.delete_confirm, f.name),
+            positiveText = getString(R.string.delete),
+            dangerPositive = true,
+            onPositive = {
+                runBg(
+                    work = {
+                        TrashStore.save(this, f)
+                        Repo.delete(this, f.id, f.lookup)
+                        Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
+                        FavWidget.refresh(this)
+                    },
+                    onUi = {
+                        toast(R.string.moved_to_trash)
+                        finish()
+                    }
+                )
+            },
+            negativeText = getString(R.string.cancel)
+        )
     }
 }

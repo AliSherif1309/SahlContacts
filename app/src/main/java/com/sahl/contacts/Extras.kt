@@ -141,49 +141,82 @@ class FavWidget : AppWidgetProvider() {
         private val photos = intArrayOf(R.id.p0, R.id.p1, R.id.p2, R.id.p3, R.id.p4, R.id.p5, R.id.p6, R.id.p7)
         private val names = intArrayOf(R.id.n0, R.id.n1, R.id.n2, R.id.n3, R.id.n4, R.id.n5, R.id.n6, R.id.n7)
 
-        private fun circleBitmap(src: Bitmap): Bitmap {
+        private fun decodeAvatar(ctx: Context, uriStr: String): Bitmap? {
+            return try {
+                val uri = Uri.parse(uriStr)
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                }
+                var sample = 1
+                val maxSide = maxOf(opts.outWidth, opts.outHeight)
+                if (maxSide > 0) while (maxSide / sample > 160) sample *= 2
+                val raw = ctx.contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(
+                        it,
+                        null,
+                        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    )
+                } ?: return null
+                circleBitmap(raw, ctx.getColor(R.color.gold))
+            } catch (_: Exception) { null }
+        }
+
+        private fun circleBitmap(src: Bitmap, ringColor: Int): Bitmap {
             val size = minOf(src.width, src.height)
             val x = (src.width - size) / 2
             val y = (src.height - size) / 2
             val sq = Bitmap.createBitmap(src, x, y, size, size)
-            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val target = 128.coerceAtMost(size)
+            val scaled = if (size > target) Bitmap.createScaledBitmap(sq, target, target, true) else sq
+            val out = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(out)
             val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+            val half = target / 2f
+            canvas.drawCircle(half, half, half, paint)
             paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
-            canvas.drawBitmap(sq, 0f, 0f, paint)
+            canvas.drawBitmap(scaled, 0f, 0f, paint)
+            val ringPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = target * 0.04f
+                color = ringColor
+            }
+            canvas.drawCircle(half, half, half - ringPaint.strokeWidth / 2f, ringPaint)
             return out
         }
 
         fun refresh(ctx: Context) {
-            val mgr = AppWidgetManager.getInstance(ctx)
-            val ids = mgr.getAppWidgetIds(ComponentName(ctx, FavWidget::class.java))
+            val app = ctx.applicationContext
+            val mgr = AppWidgetManager.getInstance(app)
+            val ids = mgr.getAppWidgetIds(ComponentName(app, FavWidget::class.java))
             if (ids.isEmpty()) return
-            Thread {
-                val hidden = Vault.hidden(ctx)
-                val favs = try { Repo.list(ctx).filter { it.starred && it.lookup !in hidden }.take(8) }
-                catch (e: Exception) { emptyList() }
-                val action = Sahl.prefs(ctx).getString("widget_action", "call") ?: "call"
-                val cc = Sahl.countryCode(ctx)
+            Sahl.bg {
+                val hidden = Vault.hidden(app)
+                val favs = try { Repo.list(app).filter { it.starred && it.lookup !in hidden }.take(8) }
+                catch (_: Exception) { emptyList() }
+                val action = Sahl.prefs(app).getString("widget_action", "call") ?: "call"
+                val cc = Sahl.countryCode(app)
+                val piFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
                 for (wid in ids) {
                     val opts = mgr.getAppWidgetOptions(wid)
                     val tall = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) >= 110
                     val maxSlots = if (tall) 8 else 4
-                    val rv = RemoteViews(ctx.packageName, R.layout.widget_fav)
+                    val rv = RemoteViews(app.packageName, R.layout.widget_fav)
+                    val hasFavs = favs.isNotEmpty()
+                    rv.setViewVisibility(R.id.row1, if (hasFavs) View.VISIBLE else View.GONE)
                     rv.setViewVisibility(R.id.row2, if (tall && favs.size > 4) View.VISIBLE else View.GONE)
+                    rv.setViewVisibility(R.id.empty, if (hasFavs) View.GONE else View.VISIBLE)
+
                     for (i in 0 until 8) {
                         val p = if (i < maxSlots) favs.getOrNull(i) else null
-                        if (p == null) { rv.setViewVisibility(slots[i], View.INVISIBLE); continue }
+                        if (p == null) {
+                            rv.setViewVisibility(slots[i], View.INVISIBLE)
+                            continue
+                        }
                         rv.setViewVisibility(slots[i], View.VISIBLE)
                         rv.setTextViewText(names[i], p.name.substringBefore(' '))
-                        val bmp = p.photo?.let { u ->
-                            try {
-                                ctx.contentResolver.openInputStream(Uri.parse(u))?.use {
-                                    android.graphics.BitmapFactory.decodeStream(it)?.let { b -> circleBitmap(b) }
-                                }
-                            } catch (e: Exception) { null }
-                        }
+                        val bmp = p.photo?.let { decodeAvatar(app, it) }
                         if (bmp != null) {
                             rv.setImageViewBitmap(photos[i], bmp)
                             rv.setViewVisibility(photos[i], View.VISIBLE)
@@ -196,20 +229,25 @@ class FavWidget : AppWidgetProvider() {
                         val num = p.numbers.firstOrNull()
                         val tapIntent = when {
                             action == "whatsapp" && num != null -> Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${Norm.international(num, cc)}"))
-                            action == "call" && num != null -> if (Union.hasPhone(ctx))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            action == "call" && num != null -> if (Union.hasPhone(app))
                                 Intent("com.sahl.phone.action.CALL").setPackage("com.sahl.phone").putExtra("number", num).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                else Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num)))
-                            else -> Intent(ctx, DetailActivity::class.java).putExtra("id", p.id)
+                                else Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            else -> Intent(app, DetailActivity::class.java).putExtra("id", p.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        rv.setOnClickPendingIntent(slots[i], PendingIntent.getActivity(ctx, 300 + i, tapIntent,
-                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                        rv.setOnClickPendingIntent(
+                            slots[i],
+                            PendingIntent.getActivity(app, wid * 16 + i, tapIntent, piFlags)
+                        )
                     }
-                    rv.setViewVisibility(R.id.empty, if (favs.isEmpty()) View.VISIBLE else View.GONE)
-                    rv.setOnClickPendingIntent(R.id.empty, PendingIntent.getActivity(ctx, 299,
-                        Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+                    val openApp = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    rv.setOnClickPendingIntent(
+                        R.id.empty,
+                        PendingIntent.getActivity(app, wid * 16 + 15, openApp, piFlags)
+                    )
                     mgr.updateAppWidget(wid, rv)
                 }
-            }.start()
+            }
         }
     }
 }
