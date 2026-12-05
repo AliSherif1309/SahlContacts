@@ -4,7 +4,7 @@ plugins {
 }
 android {
     namespace = "com.sahl.contacts"
-    compileSdk = 34
+    compileSdk = 35
     defaultConfig {
         applicationId = "com.sahl.contacts"
         minSdk = 26

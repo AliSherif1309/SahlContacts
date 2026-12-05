@@ -26,6 +26,7 @@ class MainActivity : SahlActivity() {
     private var bdayIds: Set<Long> = emptySet()
     private var talkedKeys: Set<String> = emptySet()
     private var query = ""
+    private var queryWords: List<String> = emptyList()
     private var selectMode = false
     private val selected = LinkedHashSet<Long>()
 
@@ -62,13 +63,12 @@ class MainActivity : SahlActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
 
+        lockBtn = iconButton(R.drawable.ic_lock, 0, col(R.color.text), 44, 22) { toggleVault() }
         val head = header(getString(R.string.contacts_title), false, listOf(
             R.drawable.ic_qr to { startActivity(Intent(this, MyCardActivity::class.java)) },
-            R.drawable.ic_lock to { toggleVault() },
+            lockBtn to {},
             R.drawable.ic_tune to { startActivity(Intent(this, SettingsActivity::class.java)) }
         ))
-        val bar = if (head.getChildAt(0) is LinearLayout && head.childCount == 2 && head.getChildAt(1) is TextView) head.getChildAt(0) as LinearLayout else head
-        lockBtn = bar.getChildAt(bar.childCount - 2)
         root.addView(head)
 
         selectBar = LinearLayout(this).apply {
@@ -97,11 +97,7 @@ class MainActivity : SahlActivity() {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(px(32), px(48), px(32), px(32)); visibility = View.GONE
             addView(icon(R.drawable.ic_people, col(R.color.emerald), 56))
             addView(text(getString(R.string.need_permission), 16f).apply { gravity = Gravity.CENTER; setPadding(0, px(16), 0, px(16)) })
-            addView(Button(this@MainActivity).apply {
-                text = getString(R.string.allow); typeface = font; setTextColor(0xFFFFFFFF.toInt())
-                background = round(col(R.color.emerald), 24f); setPadding(px(28), 0, px(28), 0)
-                setOnClickListener { askPermissions() }
-            })
+            addView(pillButton(getString(R.string.allow), PillStyle.PRIMARY) { askPermissions() })
         }
         root.addView(permBox)
 
@@ -223,27 +219,37 @@ class MainActivity : SahlActivity() {
         if (started) contentResolver.unregisterContentObserver(observer)
     }
 
+    private data class LoadedData(
+        val all: List<Person>,
+        val groups: Map<String, Set<Long>>,
+        val members: Map<Long, Set<Long>>,
+        val recent: List<Person>,
+        val bdayIds: Set<Long>,
+        val talkedKeys: Set<String>
+    )
+
     private fun load() {
-        Thread {
-            val p = try { Repo.list(this) } catch (e: Exception) { emptyList() }
-            val g = try { Repo.groups(this) } catch (e: Exception) { emptyMap() }
-            val m = try { Repo.members(this) } catch (e: Exception) { emptyMap() }
+        runBg({
+            val p = try { Repo.list(this) } catch (_: Exception) { emptyList() }
+            val g = try { Repo.groups(this) } catch (_: Exception) { emptyMap() }
+            val m = try { Repo.members(this) } catch (_: Exception) { emptyMap() }
             // People you talked to lately (from Sahl Phone through Sahl Union)
             val byKey = HashMap<String, Person>()
             for (x in p) for (n in x.numbers) byKey[Norm.phoneKey(n)] = x
             val recentNums = Union.recentNumbers(this, 400)
             val r = recentNums.take(40).mapNotNull { byKey[Norm.phoneKey(it)] }.distinctBy { it.id }.take(12)
-            val bd = try { Repo.birthdaysThisMonth(this) } catch (e: Exception) { emptySet() }
-            main.post {
-                all = p; groups = g; members = m; recent = r; bdayIds = bd
-                talkedKeys = recentNums.map { Norm.phoneKey(it) }.toSet()
-                val gf = groupFilter
-                if (gf != null && !gf.startsWith("*") && !groups.containsKey(gf)) groupFilter = null
-                Thumbs.clear()
-                buildChips(); buildTop(); filter()
-                FavWidget.refresh(this)
-            }
-        }.start()
+            val bd = try { Repo.birthdaysThisMonth(this) } catch (_: Exception) { emptySet() }
+            val talked = recentNums.map { Norm.phoneKey(it) }.toSet()
+            LoadedData(p, g, m, r, bd, talked)
+        }) { data ->
+            all = data.all; groups = data.groups; members = data.members
+            recent = data.recent; bdayIds = data.bdayIds; talkedKeys = data.talkedKeys
+            val gf = groupFilter
+            if (gf != null && !gf.startsWith("*") && !groups.containsKey(gf)) groupFilter = null
+            Thumbs.clear()
+            buildChips(); buildTop(); filter()
+            FavWidget.refresh(this)
+        }
     }
 
     private fun buildChips() {
@@ -311,7 +317,8 @@ class MainActivity : SahlActivity() {
     }
 
     private fun filter() {
-        val words = Norm.text(query).split(' ').filter { it.isNotBlank() }
+        val words = if (query.isNotBlank()) Norm.text(query).split(' ').filter { it.isNotBlank() } else emptyList()
+        queryWords = words
         val dq = Norm.digits(query)
         val gfKey = groupFilter
         val smart = gfKey != null && gfKey.startsWith("*")
@@ -380,7 +387,7 @@ class MainActivity : SahlActivity() {
         }
         items.add(Triple(if (p.starred) R.drawable.ic_star else R.drawable.ic_star_border,
             getString(if (p.starred) R.string.unfavorite else R.string.favorite)) {
-            Thread { Repo.setStar(this, p.id, !p.starred) }.start()
+            runBg { Repo.setStar(this, p.id, !p.starred) }
         })
         items.add(Triple(R.drawable.ic_edit, getString(R.string.edit_contact)) {
             startActivity(Intent(this, EditActivity::class.java).putExtra("id", p.id))
@@ -419,10 +426,9 @@ class MainActivity : SahlActivity() {
 
     private fun bulkStar() {
         val list = selectedPeople(); if (list.isEmpty()) return
-        Thread {
+        runBg({
             for (p in list) Repo.setStar(this, p.id, true)
-            runOnUiThread { exitSelect(); load() }
-        }.start()
+        }) { exitSelect(); load() }
     }
 
     private fun bulkHide() {
@@ -433,7 +439,7 @@ class MainActivity : SahlActivity() {
 
     private fun bulkExport() {
         val list = selectedPeople(); if (list.isEmpty()) return
-        Thread {
+        runBg({
             try {
                 val dir = java.io.File(cacheDir, "vcf").apply { mkdirs() }
                 val file = java.io.File(dir, "SahlContacts.vcf")
@@ -443,68 +449,72 @@ class MainActivity : SahlActivity() {
                         try {
                             contentResolver.openInputStream(android.net.Uri.withAppendedPath(
                                 ContactsContract.Contacts.CONTENT_VCARD_URI, p.lookup))?.use { it.copyTo(out) }
-                        } catch (e: Exception) { }
+                        } catch (_: Exception) { }
                     }
                 }
-                val uri = android.net.Uri.parse("content://com.sahl.contacts.vcf/SahlContacts.vcf")
-                runOnUiThread {
-                    exitSelect()
-                    val i = Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    try { startActivity(Intent.createChooser(i, getString(R.string.share_vcf))) } catch (e: Exception) { }
-                }
-            } catch (e: Exception) { }
-        }.start()
+                android.net.Uri.parse("content://com.sahl.contacts.vcf/SahlContacts.vcf")
+            } catch (_: Exception) { null }
+        }) { uri ->
+            if (uri == null) return@runBg
+            exitSelect()
+            val i = Intent(Intent.ACTION_SEND).setType("text/x-vcard").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try { startActivity(Intent.createChooser(i, getString(R.string.share_vcf))) } catch (_: Exception) { }
+        }
     }
 
     private fun bulkGroup() {
         val list = selectedPeople(); if (list.isEmpty()) return
         val titles = groups.keys.toList()
         if (titles.isEmpty()) { toast(R.string.no_groups); return }
-        android.app.AlertDialog.Builder(this).setTitle(R.string.choose_groups)
-            .setItems(titles.toTypedArray()) { _, i ->
-                val gIds = groups[titles[i]] ?: return@setItems
-                val gid = gIds.firstOrNull() ?: return@setItems
-                Thread {
+        sahlAlertDialog(
+            title = getString(R.string.choose_groups),
+            items = titles,
+            onItem = { i ->
+                val gIds = groups[titles[i]] ?: return@sahlAlertDialog
+                val gid = gIds.firstOrNull() ?: return@sahlAlertDialog
+                runBg({
                     for (p in list) {
                         val f = Repo.full(this, p.id, true) ?: continue
                         Repo.save(this, f.rawId, f.account, f.name, f.phones, f.emails, f.birthday, f.company,
                             f.note, f.groupIds + gid, null, f.otherRawIds, f.jobTitle, f.nickname, f.address, f.website, f.events)
                     }
-                    runOnUiThread { exitSelect(); load() }
-                }.start()
-            }.setNegativeButton(R.string.cancel, null).show()
+                }) { exitSelect(); load() }
+            },
+            negativeText = getString(R.string.cancel)
+        )
     }
 
     private fun bulkMerge() {
         val list = selectedPeople()
         if (list.size < 2) { toast(R.string.merge_failed); return }
-        Thread {
-            val ok = Dupes.merge(this, list)
-            runOnUiThread { toast(if (ok) R.string.merged else R.string.merge_failed); exitSelect(); load() }
-        }.start()
+        runBg({
+            Dupes.merge(this, list)
+        }) { ok ->
+            toast(if (ok) R.string.merged else R.string.merge_failed); exitSelect(); load()
+        }
     }
 
     private fun bulkDelete() {
         val list = selectedPeople(); if (list.isEmpty()) return
-        Thread {
+        runBg({
             val trashed = ArrayList<TrashItem>()
             for (p in list) {
                 Repo.full(this, p.id, true)?.let { trashed.add(TrashStore.save(this, it)) }
                 Repo.delete(this, p.id, p.lookup)
             }
             Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
-            runOnUiThread {
-                exitSelect(); load()
-                if (trashed.isNotEmpty()) {
-                    lastDeleted = trashed
-                    undoText.text = getString(R.string.moved_to_trash)
-                    undoBar.visibility = View.VISIBLE
-                    main.removeCallbacks(hideUndo)
-                    main.postDelayed(hideUndo, 6000)
-                }
+            trashed
+        }) { trashed ->
+            exitSelect(); load()
+            if (trashed.isNotEmpty()) {
+                lastDeleted = trashed
+                undoText.text = getString(R.string.moved_to_trash)
+                undoBar.visibility = View.VISIBLE
+                main.removeCallbacks(hideUndo)
+                main.postDelayed(hideUndo, 6000)
             }
-        }.start()
+        }
     }
 
     private fun undoDelete() {
@@ -513,19 +523,34 @@ class MainActivity : SahlActivity() {
         undoBar.visibility = View.GONE
         lastDeleted = emptyList()
         if (items.isEmpty()) return
-        Thread {
+        runBg({
             for (item in items) TrashStore.restore(this, item)
-            runOnUiThread { toast(R.string.restored); load() }
-        }.start()
+        }) { toast(R.string.restored); load() }
     }
 
     private inner class PeopleAdapter : BaseAdapter() {
+        private val emeraldColor by lazy { col(R.color.emerald) }
+        private val subColor by lazy { col(R.color.sub) }
+        private val emeraldTint by lazy { android.content.res.ColorStateList.valueOf(emeraldColor) }
+        private val goldTint by lazy { android.content.res.ColorStateList.valueOf(col(R.color.gold)) }
+
         override fun getCount() = shown.size
         override fun getItem(position: Int) = shown[position]
         override fun getItemId(position: Int) = shown[position].id
 
-        inner class Holder(val head: TextView, val swipe: SwipeRow, val av: FrameLayout, val iv: ImageView, val letter: TextView,
-                           val name: TextView, val sub: TextView, val star: ImageView, val lock: ImageView)
+        inner class Holder(
+            val head: TextView,
+            val swipe: SwipeRow,
+            val avBg: android.graphics.drawable.GradientDrawable,
+            val iv: ImageView,
+            val letter: TextView,
+            val name: TextView,
+            val sub: TextView,
+            val star: ImageView,
+            val lock: ImageView
+        ) {
+            var bound: Person? = null
+        }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val p = shown[position]
@@ -534,61 +559,67 @@ class MainActivity : SahlActivity() {
             val reuse = convertView?.tag as? Holder
             if (reuse == null) {
                 outer = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-                val head = text("", 13f, col(R.color.emerald), true).apply { setPaddingRelative(px(22), px(14), px(22), px(4)) }
+                val head = text("", 13f, emeraldColor, true).apply { setPaddingRelative(px(22), px(14), px(22), px(4)) }
                 val row = LinearLayout(this@MainActivity).apply {
                     gravity = Gravity.CENTER_VERTICAL; setPaddingRelative(px(18), px(9), px(34), px(9))
                 }
                 val (f, iv, letter) = avatar(46)
+                val avBg = oval(0)
+                f.background = avBg
                 row.addView(f)
                 val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, 0, 0) }
                 val name = text("", 16f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-                val sub = text("", 13f, col(R.color.sub)).apply { maxLines = 1; textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START }
+                val sub = text("", 13f, subColor).apply { maxLines = 1; textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START }
                 texts.addView(name); texts.addView(sub)
                 row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-                val lock = icon(R.drawable.ic_lock, col(R.color.sub), 16)
+                val lock = icon(R.drawable.ic_lock, subColor, 16)
                 val star = icon(R.drawable.ic_star, col(R.color.gold), 18)
                 row.addView(lock); row.addView(star)
-                lateinit var swipe: SwipeRow
-                swipe = SwipeRow(this@MainActivity, row.press(0f), col(R.color.bg),
-                    R.drawable.ic_call, col(R.color.ok), { (swipe.tag as? Person)?.numbers?.firstOrNull()?.let { Union.call(this@MainActivity, it) } },
-                    R.drawable.ic_chat, col(R.color.emerald), { (swipe.tag as? Person)?.numbers?.firstOrNull()?.let { Union.sms(this@MainActivity, it) } })
+                lateinit var holderRef: Holder
+                val swipe = SwipeRow(this@MainActivity, row.press(0f), col(R.color.bg),
+                    R.drawable.ic_call, col(R.color.ok), { holderRef.bound?.numbers?.firstOrNull()?.let { Union.call(this@MainActivity, it) } },
+                    R.drawable.ic_chat, emeraldColor, { holderRef.bound?.numbers?.firstOrNull()?.let { Union.sms(this@MainActivity, it) } })
                 outer.addView(head); outer.addView(swipe)
-                h = Holder(head, swipe, f, iv, letter, name, sub, star, lock)
+                h = Holder(head, swipe, avBg, iv, letter, name, sub, star, lock)
+                holderRef = h
+                swipe.content.setOnClickListener {
+                    val person = h.bound ?: return@setOnClickListener
+                    if (selectMode) {
+                        if (person.id in selected) selected.remove(person.id) else selected.add(person.id)
+                        updateSelectUi()
+                    } else open(person)
+                }
+                swipe.content.setOnLongClickListener {
+                    val person = h.bound ?: return@setOnLongClickListener true
+                    if (selectMode) {
+                        if (person.id in selected) selected.remove(person.id) else selected.add(person.id)
+                        updateSelectUi()
+                    } else actions(person)
+                    true
+                }
                 outer.tag = h
             } else { outer = convertView as LinearLayout; h = reuse }
 
-            h.swipe.tag = p
-            h.swipe.content.setOnClickListener {
-                if (selectMode) {
-                    if (p.id in selected) selected.remove(p.id) else selected.add(p.id)
-                    updateSelectUi()
-                } else open(p)
-            }
-            h.swipe.content.setOnLongClickListener {
-                if (selectMode) {
-                    if (p.id in selected) selected.remove(p.id) else selected.add(p.id)
-                    updateSelectUi()
-                } else actions(p)
-                true
-            }
+            h.bound = p
             val showHead = query.isBlank() && (position == 0 || shown[position - 1].section != p.section)
             h.head.visibility = if (showHead) View.VISIBLE else View.GONE
             h.head.text = p.section
-            h.av.background = oval(avatarColor(p.name))
+            h.avBg.setColor(avatarColor(p.name))
             h.letter.text = initial(p)
             h.name.text = p.name
-            val words = if (query.isNotBlank()) Norm.text(query).split(' ').filter { it.isNotBlank() } else emptyList()
+            val words = queryWords
             val reason = if (words.isNotEmpty()) p.matchReason(words, this@MainActivity) else null
             h.sub.text = reason ?: (p.numbers.firstOrNull() ?: "")
-            h.sub.setTextColor(if (reason != null) col(R.color.emerald) else col(R.color.sub))
+            h.sub.setTextColor(if (reason != null) emeraldColor else subColor)
             h.sub.visibility = if (h.sub.text.isEmpty()) View.GONE else View.VISIBLE
-            h.star.visibility = if (selectMode && p.id in selected) View.VISIBLE else if (!selectMode && p.starred) View.VISIBLE else View.GONE
-            if (selectMode && p.id in selected) {
+            val isSelected = selectMode && p.id in selected
+            h.star.visibility = if (isSelected) View.VISIBLE else if (!selectMode && p.starred) View.VISIBLE else View.GONE
+            if (isSelected) {
                 h.star.setImageResource(R.drawable.ic_check)
-                h.star.imageTintList = android.content.res.ColorStateList.valueOf(col(R.color.emerald))
+                h.star.imageTintList = emeraldTint
             } else {
                 h.star.setImageResource(R.drawable.ic_star)
-                h.star.imageTintList = android.content.res.ColorStateList.valueOf(col(R.color.gold))
+                h.star.imageTintList = goldTint
             }
             h.lock.visibility = if (Vault.isHidden(this@MainActivity, p.lookup)) View.VISIBLE else View.GONE
             Thumbs.load(this@MainActivity, p.photo, h.iv, h.letter)
