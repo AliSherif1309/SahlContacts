@@ -16,6 +16,11 @@ class SettingsActivity : SahlActivity() {
     private lateinit var body: LinearLayout
     private lateinit var trashBtn: TextView
     private lateinit var backupFolderBtn: TextView
+    private lateinit var healthBadge: TextView
+    private var healthSheet: ContactsHealth.SheetHandle? = null
+    private var isAr = false
+    private var requestedContactsPerm = false
+    private var requestedNotifPerm = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,6 +32,7 @@ class SettingsActivity : SahlActivity() {
 
         val p = Sahl.prefs(this)
         val ar = resources.configuration.locales[0].language == "ar"
+        isAr = ar
 
         // ── 1. General & Appearance ──
         sectionHeader(if (ar) "عام والمظهر" else "General & Appearance", first = true)
@@ -57,6 +63,13 @@ class SettingsActivity : SahlActivity() {
             defaultVal = "call",
             restart = false
         ) { FavWidget.refresh(this) }
+        addDivider(generalCard)
+        val (healthRow, healthVal) = pickerRow(
+            if (ar) "الإعداد والأذونات" else "Setup & Permissions",
+            if (ar) "جارٍ الفحص…" else "Checking…"
+        ) { openHealthSheet() }
+        healthBadge = healthVal
+        generalCard.addView(healthRow)
 
         val ccCard = settingsCard(R.string.country_code)
         ccCard.addView(text(getString(R.string.country_code_hint), 12.5f, col(R.color.sub)).apply {
@@ -114,10 +127,19 @@ class SettingsActivity : SahlActivity() {
         ) { on ->
             p.edit().putBoolean("auto_backup_on", on).apply()
             if (on && AutoBackup.treeUri(this@SettingsActivity) == null) pickBackupFolder()
+            refreshHealthUi()
         })
         backupFolderBtn = pillButton(getString(R.string.choose_backup_folder), PillStyle.TONAL) { pickBackupFolder() }
         remBackupCard.addView(backupFolderBtn, btnParams(topDp = 8))
 
+        remBackupCard.addView(
+            text(
+                if (ar) "جهات الاتصال (VCF)" else "Contacts (VCF)",
+                12.5f,
+                col(R.color.sub),
+                true
+            ).apply { setPadding(px(2), px(12), px(2), px(6)) }
+        )
         val vcfRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         vcfRow.addView(
             pillButton(getString(R.string.export_vcf), PillStyle.PRIMARY, R.drawable.ic_share) {
@@ -145,7 +167,60 @@ class SettingsActivity : SahlActivity() {
             },
             LinearLayout.LayoutParams(0, -2, 1f)
         )
-        remBackupCard.addView(vcfRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+        remBackupCard.addView(vcfRow, LinearLayout.LayoutParams(-1, -2))
+
+        addDivider(remBackupCard)
+        remBackupCard.addView(
+            text(
+                if (ar) "بيانات التطبيق (JSON) — بطاقتي، صلة الرحم، الخزنة والإعدادات"
+                else "App Data (JSON) — My Card, Keep in Touch, Vault & Settings",
+                12.5f,
+                col(R.color.sub),
+                true
+            ).apply { setPadding(px(2), px(8), px(2), px(6)) }
+        )
+        val appDataRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        appDataRow.addView(
+            pillButton(
+                if (ar) "تصدير البيانات (JSON)" else "Export App Data (JSON)",
+                PillStyle.TONAL,
+                R.drawable.ic_share
+            ) {
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("application/json")
+                            .putExtra(Intent.EXTRA_TITLE, ContactsBackup.DEFAULT_FILE_NAME),
+                        33
+                    )
+                } catch (_: Exception) { }
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8) }
+        )
+        appDataRow.addView(
+            pillButton(
+                if (ar) "استيراد البيانات (JSON)" else "Import App Data (JSON)",
+                PillStyle.OUTLINED
+            ) {
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*")
+                            .putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf("application/json", "text/plain", "application/octet-stream")
+                            ),
+                        34
+                    )
+                } catch (_: Exception) { }
+            },
+            LinearLayout.LayoutParams(0, -2, 1f)
+        )
+        remBackupCard.addView(appDataRow, LinearLayout.LayoutParams(-1, -2))
 
         // ── 4. Sahl Suite & Updates ──
         sectionHeader(if (ar) "تطبيقات سهل والتحديثات" else "Sahl Suite & Updates")
@@ -167,6 +242,51 @@ class SettingsActivity : SahlActivity() {
     override fun onResume() {
         super.onResume()
         refreshAsyncState()
+        refreshHealthUi()
+    }
+
+    override fun onDestroy() {
+        healthSheet?.dismiss()
+        healthSheet = null
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ContactsHealth.REQ_CONTACTS_PERM || requestCode == ContactsHealth.REQ_NOTIF_PERM) {
+            refreshHealthUi()
+        }
+    }
+
+    private fun inspectHealth(): List<ContactsHealth.Item> = ContactsHealth.inspect(
+        activity = this,
+        ar = isAr,
+        onPickBackupFolder = { pickBackupFolder() },
+        contactsRequested = { requestedContactsPerm },
+        markContactsRequested = { requestedContactsPerm = true },
+        notifRequested = { requestedNotifPerm },
+        markNotifRequested = { requestedNotifPerm = true }
+    )
+
+    private fun refreshHealthUi() {
+        val items = inspectHealth()
+        val (label, allReady) = ContactsHealth.summary(items, isAr)
+        val badgeColor = if (allReady) col(R.color.ok) else 0xFFD9822B.toInt()
+        val badgeBg = if (allReady) 0x221E9E63 else 0x22D9822B
+        healthBadge.text = label
+        healthBadge.setTextColor(badgeColor)
+        healthBadge.background = round(badgeBg, 14f, badgeColor)
+        healthSheet?.refresh()
+    }
+
+    private fun openHealthSheet() {
+        healthSheet?.dismiss()
+        healthSheet = ContactsHealth.showSheet(
+            activity = this,
+            ar = isAr,
+            itemsProvider = { inspectHealth() },
+            onDismiss = { healthSheet = null }
+        )
     }
 
     /** Loads Trash count and verifies persisted SAF backup folder permissions off the main thread. */
@@ -222,7 +342,90 @@ class SettingsActivity : SahlActivity() {
                     toast(R.string.backup_folder_set)
                     backupFolderBtn.text = getString(R.string.backup_folder_set)
                     AutoBackup.runIfDue(this)
+                    refreshHealthUi()
                 }
+            }
+            return
+        }
+        if (req == 33) {
+            runBg({
+                try {
+                    val payload = ContactsBackup.exportPrefs(Sahl.prefs(this))
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                    } ?: return@runBg false
+                    true
+                } catch (_: Exception) { false }
+            }) { ok ->
+                val msg = if (ok) {
+                    if (isAr) "تم تصدير بيانات التطبيق بنجاح" else "App data exported"
+                } else {
+                    getString(R.string.save_failed)
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (req == 34) {
+            runBg({
+                val raw = try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val maxBytes = 4 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) return@use null
+                            out.write(buf, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                } catch (_: Exception) { null }
+                if (raw == null) null to ContactsBackup.ParseResult.Invalid("Could not read file")
+                else raw to ContactsBackup.parseBackup(raw)
+            }) { (raw, parsed) ->
+                if (raw == null || parsed !is ContactsBackup.ParseResult.Valid) {
+                    val msg = if (isAr) "ملف النسخ الاحتياطي غير صالح" else "Invalid Sahl Contacts backup file"
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    return@runBg
+                }
+                val count = parsed.entries.size
+                sahlAlertDialog(
+                    title = if (isAr) "استيراد بيانات التطبيق" else "Import App Data",
+                    message = if (isAr) {
+                        "هل تريد استعادة $count من إعدادات التطبيق (بطاقتي، صلة الرحم، الخزنة والتفضيلات)؟ لن تتأثر جهات الاتصال أو مجلد النسخ الاحتياطي."
+                    } else {
+                        "Restore $count app settings (My Card, Keep in Touch, Vault keys, and preferences)? Your contacts and auto-backup folder will not be changed."
+                    },
+                    positiveText = if (isAr) "استعادة" else "Restore",
+                    onPositive = {
+                        runBg({
+                            ContactsBackup.importPrefs(Sahl.prefs(this), raw)
+                        }) { result ->
+                            when (result) {
+                                is ContactsBackup.ImportResult.Success -> {
+                                    val msg = if (isAr) {
+                                        "تمت استعادة ${result.restoredCount} من إعدادات التطبيق"
+                                    } else {
+                                        "Restored ${result.restoredCount} app settings"
+                                    }
+                                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                                    FavWidget.refresh(this)
+                                    refreshAsyncState()
+                                    refreshHealthUi()
+                                }
+                                is ContactsBackup.ImportResult.Failure -> {
+                                    val msg = if (isAr) "تعذّر استيراد النسخة الاحتياطية" else "Failed to import backup"
+                                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    },
+                    negativeText = getString(R.string.cancel)
+                )
             }
             return
         }
