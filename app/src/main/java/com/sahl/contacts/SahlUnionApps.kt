@@ -2,11 +2,11 @@ package com.sahl.contacts
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -52,6 +52,9 @@ object SahlUnionApps {
         val d = c.resources.displayMetrics.density
         fun px(v: Int) = (v * d).toInt()
         val ar = c.resources.configuration.locales[0].language == "ar"
+        val badgeBgColor = c.getColor(R.color.emerald_dark)
+        val goldColor = c.getColor(R.color.gold)
+        val rippleColor = c.getColor(R.color.ripple)
 
         val row = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -73,8 +76,15 @@ object SahlUnionApps {
             val item = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(px(6), px(4), px(10), px(4))
-                alpha = if (info != null) 1f else 0.72f
+                setPadding(px(6), px(6), px(10), px(6))
+                alpha = if (info != null) 1f else 0.78f
+                val mask = GradientDrawable().apply {
+                    setColor(Color.BLACK)
+                    cornerRadius = px(14).toFloat()
+                }
+                foreground = RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
+                isClickable = true
+                isFocusable = true
                 setOnClickListener {
                     if (installedPkg != null) {
                         try { pm.getLaunchIntentForPackage(installedPkg)?.let { c.startActivity(it) } } catch (_: Exception) { }
@@ -92,14 +102,14 @@ object SahlUnionApps {
             } else {
                 val badge = FrameLayout(c).apply {
                     background = GradientDrawable().apply {
-                        setColor(0xFF0B3B30.toInt())
+                        setColor(badgeBgColor)
                         cornerRadius = px(12).toFloat()
-                        setStroke(px(1), 0xFFD4AF37.toInt())
+                        setStroke(px(1), goldColor)
                     }
                     addView(TextView(c).apply {
                         text = "⬇"
                         textSize = 17f
-                        setTextColor(0xFFF5C84C.toInt())
+                        setTextColor(goldColor)
                         gravity = Gravity.CENTER
                     }, FrameLayout.LayoutParams(-1, -1))
                 }
@@ -136,7 +146,7 @@ object SahlUnionApps {
             Toast.LENGTH_SHORT
         ).show()
 
-        Thread {
+        Sahl.bg {
             val fallback = "https://github.com/AliSherif1309/${app.repo}/releases/latest"
             val target = try {
                 val con = (URL("https://api.github.com/repos/AliSherif1309/${app.repo}/releases/latest").openConnection() as HttpURLConnection).apply {
@@ -165,11 +175,11 @@ object SahlUnionApps {
                 fallback
             }
 
-            Handler(Looper.getMainLooper()).post {
+            Sahl.mainHandler.post {
                 try {
                     appCtx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } catch (_: Exception) { }
             }
-        }.start()
+        }
     }
 }
