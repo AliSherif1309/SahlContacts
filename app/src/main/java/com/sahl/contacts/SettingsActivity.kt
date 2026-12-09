@@ -228,7 +228,7 @@ class SettingsActivity : SahlActivity() {
         unionCard.addView(text(getString(R.string.union_desc), 13.5f, col(R.color.sub)).apply {
             setPadding(0, px(2), 0, px(4))
         })
-        unionCard.addView(SahlUnionApps.strip(this))
+        unionCard.addView(SahlUnionApps.strip(this, typeface = font))
 
         val updateCard = settingsCard(R.string.check_updates)
         updateCard.addView(text(getString(R.string.version, BuildConfig.VERSION_NAME), 14f, col(R.color.sub)).apply {

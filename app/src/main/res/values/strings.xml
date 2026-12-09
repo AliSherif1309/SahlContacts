@@ -60,7 +60,7 @@
     <string name="install">Install</string>
     <string name="later">Later</string>
     <string name="version">Version %1$s</string>
-    <string name="union">Sahl apps</string>
+    <string name="union">Sahl Union</string>
     <string name="union_desc">Sahl Contacts shares caller names safely with your other Sahl apps only.</string>
     <string name="contacts_count">%1$d contacts</string>
     <string name="name_required">Enter a name or a number</string>
@@ -171,4 +171,19 @@
     <string name="widget_card">Open card</string>
     <string name="pin_home">Pin to Home Screen</string>
     <string name="pinned_done">Added to Home Screen</string>
+    <string name="union_short_phone">Phone</string>
+    <string name="union_short_contacts">Contacts</string>
+    <string name="union_short_messages">Messages</string>
+    <string name="union_short_camera">Camera</string>
+    <string name="union_short_gallery">Gallery</string>
+    <string name="union_short_adhan">Adhan</string>
+    <string name="union_short_tasks">Tasks</string>
+    <string name="union_short_voice">Voice</string>
+    <string name="union_short_tools">Tools</string>
+    <string name="union_short_pdf">PDF</string>
+    <string name="union_short_files">Files</string>
+    <string name="union_short_qibla">Qibla</string>
+    <string name="union_short_sync">Sync</string>
+    <string name="union_short_theme">Theme</string>
+    <string name="union_downloading">Downloading Sahl %1$s…</string>
 </resources>

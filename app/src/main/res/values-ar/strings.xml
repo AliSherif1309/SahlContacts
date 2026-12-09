@@ -60,7 +60,7 @@
     <string name="install">تثبيت</string>
     <string name="later">لاحقًا</string>
     <string name="version">الإصدار %1$s</string>
-    <string name="union">تطبيقات سهل</string>
+    <string name="union">اتحاد سهل</string>
     <string name="union_desc">يشارك التطبيق أسماء المتصلين بأمان مع تطبيقات سهل الأخرى فقط.</string>
     <string name="contacts_count">%1$d جهة اتصال</string>
     <string name="name_required">أدخل اسمًا أو رقمًا</string>
@@ -171,4 +171,19 @@
     <string name="widget_card">فتح البطاقة</string>
     <string name="pin_home">تثبيت على الشاشة الرئيسية</string>
     <string name="pinned_done">تمت الإضافة للشاشة الرئيسية</string>
+    <string name="union_short_phone">الهاتف</string>
+    <string name="union_short_contacts">الجهات</string>
+    <string name="union_short_messages">الرسائل</string>
+    <string name="union_short_camera">الكاميرا</string>
+    <string name="union_short_gallery">المعرض</string>
+    <string name="union_short_adhan">الأذان</string>
+    <string name="union_short_tasks">المهام</string>
+    <string name="union_short_voice">الصوت</string>
+    <string name="union_short_tools">الأدوات</string>
+    <string name="union_short_pdf">المستندات</string>
+    <string name="union_short_files">الملفات</string>
+    <string name="union_short_qibla">القبلة</string>
+    <string name="union_short_sync">المزامنة</string>
+    <string name="union_short_theme">المظهر</string>
+    <string name="union_downloading">جارٍ تنزيل سهل %1$s…</string>
 </resources>

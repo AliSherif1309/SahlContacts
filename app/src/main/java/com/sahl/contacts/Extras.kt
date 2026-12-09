@@ -51,6 +51,11 @@ object Vault {
     fun unlock(a: Activity, ok: () -> Unit) {
         val grant = { unlockedUntil = System.currentTimeMillis() + 5 * 60_000L; ok() }
         if (Build.VERSION.SDK_INT < 28) { grant(); return }
+        unlockApi28(a, grant)
+    }
+
+    @android.annotation.TargetApi(28)
+    private fun unlockApi28(a: Activity, grant: () -> Unit) {
         val b = BiometricPrompt.Builder(a).setTitle(a.getString(R.string.unlock_hidden))
         if (Build.VERSION.SDK_INT >= 30) {
             b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
