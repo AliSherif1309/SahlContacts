@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
+        <intent><action android:name="com.sahl.action.UNION_APP" /></intent>
+        <package android:name="com.sahl.tasks" />
+        <package android:name="com.sahl.voice" />
+        <package android:name="com.sahl.qibla" />
         <package android:name="com.sahl.home" />
         <package android:name="com.aly.sahlpdf" />
         <package android:name="com.sahl.pdf" />
@@ -49,6 +53,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.APP_CONTACTS" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.sahl.action.UNION_APP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="com.sahl.union.short_label" android:resource="@string/union_short_contacts" />
+            <meta-data android:name="com.sahl.union.order" android:value="20" />
         </activity>
 
         <activity android:name=".DetailActivity" android:exported="true" android:permission="com.sahl.permission.UNION">
