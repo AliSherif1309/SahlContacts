@@ -31,6 +31,9 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import java.time.LocalDate
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 /** Hidden contacts: only shown in Sahl Contacts after fingerprint / screen-lock check. */
 object Vault {
@@ -118,13 +121,28 @@ class BirthdayReceiver : BroadcastReceiver() {
                 if (list.isNotEmpty()) {
                     val nm = ctx.getSystemService(NotificationManager::class.java)
                     nm.createNotificationChannel(Sahl.chimeChannel(ctx, "birthdays_chime", c.getString(R.string.birthdays), NotificationManager.IMPORTANCE_DEFAULT))
+                    val locales = c.resources.configuration.locales
+                    val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
+                    val todayLabel = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+                        .withLocale(locale)
+                        .format(LocalDate.now())
+                    val pill = c.getString(R.string.birthday)
+                    val wish = c.getString(R.string.birthday_wish)
                     for ((id, name) in list) {
                         val open = PendingIntent.getActivity(ctx, id.toInt(),
                             Intent(ctx, DetailActivity::class.java).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                        nm.notify(10_000 + id.toInt(), SahlNotif.apply(ctx, Notification.Builder(ctx, "birthdays_chime"))
-                            .setContentTitle(c.getString(R.string.birthday_today, name))
-                            .setContentText(c.getString(R.string.birthday_wish))
+                        val title = c.getString(R.string.birthday_today, name)
+                        nm.notify(10_000 + id.toInt(), SahlNotif.applyCard(
+                            ctx,
+                            Notification.Builder(ctx, "birthdays_chime"),
+                            pill = pill,
+                            title = title,
+                            message = wish,
+                            meta = todayLabel
+                        )
+                            .setContentTitle(title)
+                            .setContentText(wish)
                             .setContentIntent(open).setAutoCancel(true).build())
                     }
                 }
