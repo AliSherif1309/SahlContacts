@@ -54,9 +54,17 @@ object KeepInTouch {
             val open = PendingIntent.getActivity(c, (40_000 + id).toInt(),
                 Intent(c, DetailActivity::class.java).putExtra("id", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            nm.notify((40_000 + id).toInt(), SahlNotif.apply(c, Notification.Builder(c, "keep_in_touch_chime"))
-                .setContentTitle(w.getString(R.string.checkin_overdue, f.name))
-                .setContentText(w.getString(R.string.checkin_overdue_sub, days))
+            val title = w.getString(R.string.checkin_overdue, f.name)
+            val sub = w.getString(R.string.checkin_overdue_sub, days)
+            nm.notify((40_000 + id).toInt(), SahlNotif.applyCard(
+                c,
+                Notification.Builder(c, "keep_in_touch_chime"),
+                pill = w.getString(R.string.keep_in_touch),
+                title = title,
+                message = sub
+            )
+                .setContentTitle(title)
+                .setContentText(sub)
                 .setContentIntent(open).setAutoCancel(true).build())
             sentMap.put(k, now)
         }
