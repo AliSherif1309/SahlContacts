@@ -21,6 +21,7 @@ class SettingsActivity : SahlActivity() {
     private var isAr = false
     private var requestedContactsPerm = false
     private var requestedNotifPerm = false
+    private lateinit var updates: AppUpdates
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -230,19 +231,35 @@ class SettingsActivity : SahlActivity() {
         })
         unionCard.addView(SahlUnionApps.strip(this, typeface = font))
 
-        val updateCard = settingsCard(R.string.check_updates)
-        updateCard.addView(text(getString(R.string.version, BuildConfig.VERSION_NAME), 14f, col(R.color.sub)).apply {
-            setPadding(0, px(2), 0, px(10))
+        updates = AppUpdates(this)
+        val updateCard = settingsCard(R.string.update_section)
+        updateCard.addView(text(getString(R.string.update_version, BuildConfig.VERSION_NAME), 14f, col(R.color.sub)).apply {
+            setPadding(0, px(2), 0, px(4))
         })
-        lateinit var updateBtn: TextView
-        updateBtn = pillButton(getString(R.string.check_updates), PillStyle.PRIMARY) { checkUpdates(updateBtn) }
+        val updateStatus = text(getString(R.string.update_check_prompt), 13f, col(R.color.sub)).apply {
+            setPadding(0, 0, 0, px(10))
+        }
+        updateCard.addView(updateStatus)
+        updates.onStatus = { msg -> updateStatus.text = msg }
+        val updateBtn = pillButton(getString(R.string.check_updates), PillStyle.PRIMARY) { updates.check(true) }
         updateCard.addView(updateBtn, btnParams(topDp = 0))
+        addDivider(updateCard)
+        updateCard.addView(toggleRow(
+            title = getString(R.string.update_auto),
+            checked = Updater.automatic(this)
+        ) { on -> Updater.setAutomatic(this, on) })
     }
 
     override fun onResume() {
         super.onResume()
+        updates.onResume()
         refreshAsyncState()
         refreshHealthUi()
+    }
+
+    override fun onPause() {
+        updates.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -551,22 +568,5 @@ class SettingsActivity : SahlActivity() {
         }
         valueView = vv
         container.addView(row)
-    }
-
-    private fun checkUpdates(btn: TextView) {
-        btn.isEnabled = false; btn.text = getString(R.string.checking)
-        runBg({
-            Updater.fetchNewer()
-        }) { r ->
-            btn.isEnabled = true; btn.text = getString(R.string.check_updates)
-            if (r == null) { toast(R.string.up_to_date); return@runBg }
-            sahlAlertDialog(
-                title = getString(R.string.update_available, r.name),
-                message = r.notes,
-                positiveText = getString(R.string.install),
-                onPositive = { Updater.downloadAndInstall(this, r) },
-                negativeText = getString(R.string.later)
-            )
-        }
     }
 }
