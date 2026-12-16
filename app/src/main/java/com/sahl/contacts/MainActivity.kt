@@ -49,6 +49,7 @@ class MainActivity : SahlActivity() {
     private lateinit var undoText: TextView
     private var lastDeleted: List<TrashItem> = emptyList()
     private val hideUndo = Runnable { undoBar.visibility = View.GONE; lastDeleted = emptyList() }
+    private lateinit var updates: AppUpdates
 
     private val observer = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) { main.removeCallbacks(reload); main.postDelayed(reload, 400) }
@@ -177,8 +178,8 @@ class MainActivity : SahlActivity() {
             FrameLayout.LayoutParams(px(58), px(58), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, px(22), px(26)) })
         setContentView(frame)
 
-        Updater.dailyCheck(this)
-        Updater.checkOnStart(this)
+        Updater.clean(this)
+        updates = AppUpdates(this)
         Birthdays.schedule(this)
         if (crashOpen) return
         if (granted()) start() else askPermissions()
@@ -209,9 +210,16 @@ class MainActivity : SahlActivity() {
 
     override fun onResume() {
         super.onResume()
+        updates.onResume()
         lockBtn.alpha = if (Vault.unlocked()) 1f else 0.6f
         if (crashOpen) return
+        updates.check(false)
         if (granted()) start()
+    }
+
+    override fun onPause() {
+        updates.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -379,7 +387,18 @@ class MainActivity : SahlActivity() {
         if (n != null) {
             fun pick(title: Int, iconRes: Int, go: (String) -> Unit) {
                 if (p.numbers.size == 1) go(n)
-                else sheet(getString(title), p.numbers.map { num -> Triple(iconRes, num) { go(num) } })
+                else runBg({
+                    val calls = Union.history(this, p.numbers, 30)
+                    LastCalledMatcher.findMostRecent(this, p.numbers, calls)
+                }) { lastCalled ->
+                    numberSheet(
+                        title = getString(title),
+                        iconRes = iconRes,
+                        items = p.numbers.map { num -> num to { go(num) } },
+                        highlightedIndex = lastCalled?.index ?: -1,
+                        highlightLabel = lastCalled?.let { LastCalledMatcher.formatLabel(this, it.date) }
+                    )
+                }
             }
             items.add(Triple(R.drawable.ic_call, getString(R.string.call)) { pick(R.string.call, R.drawable.ic_call) { Union.call(this, it) } })
             items.add(Triple(R.drawable.ic_chat, getString(R.string.message)) { pick(R.string.message, R.drawable.ic_chat) { Union.sms(this, it) } })

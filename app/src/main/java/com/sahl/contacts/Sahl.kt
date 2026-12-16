@@ -985,6 +985,80 @@ abstract class SahlActivity : Activity() {
         box.requestApplyInsets()
     }
 
+    /** Number-picker bottom sheet that optionally frames and labels the most recently called existing number. */
+    fun numberSheet(
+        title: String,
+        iconRes: Int,
+        items: List<Pair<String, () -> Unit>>,
+        highlightedIndex: Int = -1,
+        highlightLabel: String? = null
+    ) {
+        val d = android.app.Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(col(R.color.card)); val r = 26f * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(px(12), px(10), px(12), px(24))
+        }
+        box.addView(View(this).apply { background = round(col(R.color.line), 3f) },
+            LinearLayout.LayoutParams(px(36), px(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = px(10) })
+        box.addView(text(title, 16f, col(R.color.sub), true).apply {
+            setPadding(px(12), px(4), px(12), px(10)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        items.forEachIndexed { idx, (label, go) ->
+            val highlighted = idx == highlightedIndex
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(14), px(12), px(14), px(12))
+                if (highlighted) {
+                    background = GradientDrawable().apply {
+                        setColor(col(R.color.tonal))
+                        cornerRadius = 16f * dp
+                        setStroke((1.5f * dp).toInt().coerceAtLeast(1), col(R.color.gold))
+                    }
+                }
+                setOnClickListener { d.dismiss(); go() }
+            }.press(16f)
+            row.addView(icon(iconRes, col(R.color.emerald), 22))
+            val colBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(px(16), 0, 0, 0)
+            }
+            colBox.addView(text(label, 16f, col(R.color.text), highlighted).apply {
+                textDirection = View.TEXT_DIRECTION_LTR
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            })
+            if (highlighted && !highlightLabel.isNullOrBlank()) {
+                colBox.addView(
+                    text(highlightLabel, 11f, col(R.color.emerald), true).apply {
+                        background = round(col(R.color.card), 10f, col(R.color.gold))
+                        setPadding(px(8), px(2), px(8), px(2))
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(4) }
+                )
+            }
+            row.addView(colBox, LinearLayout.LayoutParams(0, -2, 1f))
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                if (highlighted) { topMargin = px(2); bottomMargin = px(2) }
+            })
+        }
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(box)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+            w.attributes = w.attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        applySheetInsets(box, d)
+        d.show()
+        box.requestApplyInsets()
+    }
+
     fun toast(id: Int) = android.widget.Toast.makeText(this, id, android.widget.Toast.LENGTH_SHORT).show()
 }
 

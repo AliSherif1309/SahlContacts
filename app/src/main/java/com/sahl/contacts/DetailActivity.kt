@@ -36,7 +36,8 @@ class DetailActivity : SahlActivity() {
         val photo: Bitmap?,
         val calls: List<Union.CallRow>,
         val texts: List<Union.MsgRow>,
-        val groupNames: List<String>
+        val groupNames: List<String>,
+        val lastCalled: LastCalledMatcher.LastCalledMatch?
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,11 +64,13 @@ class DetailActivity : SahlActivity() {
                     if (f == null || f.groupIds.isEmpty()) emptyList()
                     else Repo.groups(this).filter { (_, ids) -> ids.any { it in f.groupIds } }.keys.toList()
                 } catch (_: Exception) { emptyList() }
-                Loaded(f, photo, calls, texts, groupNames)
+                val lastCalled = if (f == null || f.phones.isEmpty()) null
+                else LastCalledMatcher.findMostRecent(this, f.phones.map { it.number }, calls)
+                Loaded(f, photo, calls, texts, groupNames, lastCalled)
             },
             onUi = { data ->
                 if (data.full == null) finish()
-                else build(data.full, data.photo, data.calls, data.texts, data.groupNames)
+                else build(data.full, data.photo, data.calls, data.texts, data.groupNames, data.lastCalled)
             }
         )
     }
@@ -77,7 +80,8 @@ class DetailActivity : SahlActivity() {
         photo: Bitmap?,
         calls: List<Union.CallRow>,
         msgs: List<Union.MsgRow>,
-        groupNames: List<String>
+        groupNames: List<String>,
+        lastCalled: LastCalledMatcher.LastCalledMatch?
     ) {
         root.removeAllViews()
         root.addView(header("", true, listOf(
@@ -193,13 +197,18 @@ class DetailActivity : SahlActivity() {
             })
             actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        val lastCalledLabel = lastCalled?.let { LastCalledMatcher.formatLabel(this, it.date) }
         action(R.drawable.ic_call, R.string.call, first != null) { Union.call(this, first!!) }
         action(R.drawable.ic_chat, R.string.message, first != null) { Union.sms(this, first!!) }
         action(R.drawable.ic_whatsapp, R.string.whatsapp, first != null) {
             if (f.phones.size == 1) Actions.whatsapp(this, first!!)
-            else sheet(getString(R.string.whatsapp), f.phones.map { p ->
-                Triple(R.drawable.ic_whatsapp, "${p.number} · ${typeLabel(p.type)}") { Actions.whatsapp(this, p.number) }
-            })
+            else numberSheet(
+                title = getString(R.string.whatsapp),
+                iconRes = R.drawable.ic_whatsapp,
+                items = f.phones.map { p -> "${p.number} · ${typeLabel(p.type)}" to { Actions.whatsapp(this, p.number) } },
+                highlightedIndex = lastCalled?.index ?: -1,
+                highlightLabel = lastCalledLabel
+            )
         }
         action(R.drawable.ic_mail, R.string.email, f.emails.isNotEmpty()) {
             if (f.emails.size == 1) Actions.email(this, f.emails[0])
@@ -215,14 +224,24 @@ class DetailActivity : SahlActivity() {
         if (f.phones.isNotEmpty() || f.emails.isNotEmpty()) {
             val contactCard = section(body)
             var rowCount = 0
-            for (p in f.phones) {
+            f.phones.forEachIndexed { idx, p ->
+                val isLastCalled = lastCalled?.index == idx
                 if (rowCount++ > 0) contactCard.addView(divider())
                 val row = LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(px(4), px(10), px(4), px(10))
+                    if (isLastCalled) {
+                        background = GradientDrawable().apply {
+                            setColor(col(R.color.tonal))
+                            cornerRadius = 16f * dp
+                            setStroke((1.5f * dp).toInt().coerceAtLeast(1), col(R.color.gold))
+                        }
+                        setPadding(px(10), px(10), px(6), px(10))
+                    } else {
+                        setPadding(px(4), px(10), px(4), px(10))
+                    }
                     setOnClickListener { Union.call(this@DetailActivity, p.number) }
                     setOnLongClickListener { Actions.copy(this@DetailActivity, p.number); true }
-                }.press(14f)
+                }.press(if (isLastCalled) 16f else 14f)
                 row.addView(icon(R.drawable.ic_call, col(R.color.emerald), 20))
                 val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPaddingRelative(px(14), 0, px(8), 0) }
                 texts.addView(text(p.number, 16.5f, col(R.color.text), true).apply {
@@ -230,10 +249,23 @@ class DetailActivity : SahlActivity() {
                     textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 })
                 texts.addView(text(typeLabel(p.type) + countryOf(p.number), 12f, col(R.color.sub)))
+                if (isLastCalled && lastCalledLabel != null) {
+                    texts.addView(
+                        text(lastCalledLabel, 11f, col(R.color.emerald), true).apply {
+                            background = round(col(R.color.card), 10f, col(R.color.gold))
+                            setPadding(px(8), px(2), px(8), px(2))
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        },
+                        LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(4) }
+                    )
+                }
                 row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(iconButton(R.drawable.ic_chat, 0, col(R.color.emerald), 40, 20) { Union.sms(this, p.number) })
                 row.addView(iconButton(R.drawable.ic_whatsapp, 0, col(R.color.emerald), 40, 20) { Actions.whatsapp(this, p.number) })
-                contactCard.addView(row)
+                contactCard.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                    if (isLastCalled) { topMargin = px(4); bottomMargin = px(4) }
+                })
             }
             for (e in f.emails) {
                 if (rowCount++ > 0) contactCard.addView(divider())
@@ -355,7 +387,7 @@ class DetailActivity : SahlActivity() {
                 card.addView(
                     pillButton(getString(if (showAll) R.string.show_less else R.string.show_all), PillStyle.TONAL) {
                         showAll = !showAll
-                        build(f, photo, calls, msgs, groupNames)
+                        build(f, photo, calls, msgs, groupNames, lastCalled)
                     },
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) }
                 )
