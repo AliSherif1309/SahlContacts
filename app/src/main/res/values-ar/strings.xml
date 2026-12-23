@@ -201,4 +201,11 @@
     <string name="update_progress">جارٍ التنزيل: %1$d%%</string>
     <string name="update_open_browser">يمكنك فتح صفحة الإصدار وتنزيله من هناك.</string>
     <string name="update_browser">فتح صفحة الإصدار</string>
+    <string name="insert_or_edit_title">إضافة إلى جهة اتصال</string>
+    <string name="create_new_contact">إنشاء جهة اتصال جديدة</string>
+    <string name="create_new_contact_sub">حفظ هذه البيانات كجهة اتصال جديدة</string>
+    <string name="pick_existing_contact">أو أضف إلى جهة اتصال موجودة</string>
+    <string name="incoming_number_label">الرقم الوارد</string>
+    <string name="new_number_added">رقم جديد جاهز للحفظ</string>
+    <string name="number_already_saved">هذا الرقم محفوظ مسبقًا في جهة الاتصال</string>
 </resources>

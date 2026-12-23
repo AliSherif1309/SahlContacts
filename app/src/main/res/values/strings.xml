@@ -201,4 +201,11 @@
     <string name="update_progress">Downloading: %1$d%%</string>
     <string name="update_open_browser">You can open the release page and download it there.</string>
     <string name="update_browser">Open release page</string>
+    <string name="insert_or_edit_title">Add to contact</string>
+    <string name="create_new_contact">Create new contact</string>
+    <string name="create_new_contact_sub">Save these details as a new entry</string>
+    <string name="pick_existing_contact">Or add to an existing contact</string>
+    <string name="incoming_number_label">Incoming number</string>
+    <string name="new_number_added">New number — ready to save</string>
+    <string name="number_already_saved">Already saved on this contact</string>
 </resources>

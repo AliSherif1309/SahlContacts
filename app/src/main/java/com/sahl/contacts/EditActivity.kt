@@ -299,22 +299,34 @@ class EditActivity : SahlActivity() {
 
     private fun fill(acc: List<Account>, f: Full?, existingPhoto: Bitmap?) {
         accounts = acc
+        val incoming = InsertOrEditHelper.fromIntent(intent)
         if (f != null) {
             rawId = f.rawId; otherRawIds = f.otherRawIds; account = f.account
-            nameEt.setText(f.name); nicknameEt.setText(f.nickname ?: "")
+            nameEt.setText(f.name.ifBlank { incoming.name }); nicknameEt.setText(f.nickname ?: "")
             companyEt.setText(f.company ?: ""); jobTitleEt.setText(f.jobTitle ?: "")
             addressEt.setText(f.address ?: ""); websiteEt.setText(f.website ?: "")
-            noteEt.setText(f.note ?: "")
-            for (p in f.phones) addPhone(p.number, p.type)
-            for (e in f.emails) addEmail(e)
+            noteEt.setText(InsertOrEditHelper.mergeNote(f.note, incoming.notes))
+            val cc = Sahl.countryCode(this)
+            val alreadyHasIncoming = incoming.phone.isNotEmpty() && InsertOrEditHelper.containsPhone(f.phones, incoming.phone, cc)
+            val mergedPhones = InsertOrEditHelper.appendPhoneIfMissing(f.phones, incoming.phone, Phone.TYPE_MOBILE, cc)
+            val addedIndex = if (mergedPhones.size > f.phones.size) mergedPhones.lastIndex else -1
+            mergedPhones.forEachIndexed { idx, p ->
+                addPhone(p.number, p.type, highlightNew = idx == addedIndex)
+            }
+            if (alreadyHasIncoming && intent.getBooleanExtra(InsertOrEditHelper.EXTRA_APPEND_MODE, false)) {
+                toast(R.string.number_already_saved)
+            }
+            val mergedEmails = InsertOrEditHelper.appendEmailIfMissing(f.emails, incoming.email)
+            for (e in mergedEmails) addEmail(e)
             for (ev in f.events) addEvent(ev.date, ev.type)
             birthday = f.birthday; groupIds = f.groupIds.toMutableSet()
             if (existingPhoto != null) showPhoto(existingPhoto)
         } else {
             account = acc.firstOrNull() ?: Account(null, null)
-            intent.getStringExtra(ContactsContract.Intents.Insert.NAME)?.let { nameEt.setText(it) }
-            addPhone(intent.getStringExtra(ContactsContract.Intents.Insert.PHONE) ?: "", Phone.TYPE_MOBILE)
-            intent.getStringExtra(ContactsContract.Intents.Insert.EMAIL)?.let { addEmail(it) }
+            if (incoming.name.isNotEmpty()) nameEt.setText(incoming.name)
+            addPhone(incoming.phone, Phone.TYPE_MOBILE)
+            if (incoming.email.isNotEmpty()) addEmail(incoming.email)
+            if (incoming.notes.isNotEmpty()) noteEt.setText(incoming.notes)
             buildAccountPicker()
         }
         refreshBirthdayUi()
@@ -361,16 +373,28 @@ class EditActivity : SahlActivity() {
         if (type == ContactsContract.CommonDataKinds.Event.TYPE_ANNIVERSARY) R.string.anniversary else R.string.other
     )
 
-    private fun addPhone(number: String, type: Int) {
+    private fun addPhone(number: String, type: Int, highlightNew: Boolean = false) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, px(8))
         }
         var selectedType = if (type in phoneTypes) type else Phone.TYPE_OTHER
+        val hintLabel = if (highlightNew) {
+            text(getString(R.string.new_number_added), 12f, col(R.color.gold), true).apply {
+                setPaddingRelative(px(4), 0, px(4), px(8))
+            }
+        } else null
         val et = input(getString(R.string.phone), InputType.TYPE_CLASS_PHONE).apply {
             setText(number)
             textDirection = View.TEXT_DIRECTION_LTR
+            if (highlightNew) {
+                background = GradientDrawable().apply {
+                    setColor(col(R.color.tonal))
+                    cornerRadius = 14f * dp
+                    setStroke((1.5f * dp).toInt().coerceAtLeast(1), col(R.color.gold))
+                }
+            }
         }
         lateinit var chip: TextView
         chip = typeChip(phoneTypeLabel(selectedType)) {
@@ -381,9 +405,16 @@ class EditActivity : SahlActivity() {
         }
         row.addView(et, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(6) })
         row.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(2) })
-        row.addView(iconButton(R.drawable.ic_close, 0, col(R.color.sub), 36, 18) { phonesBox.removeView(row) })
+        row.addView(iconButton(R.drawable.ic_close, 0, col(R.color.sub), 36, 18) {
+            phonesBox.removeView(row)
+            hintLabel?.let { phonesBox.removeView(it) }
+        })
         row.tag = PhoneRowHolder(et) { selectedType }
         phonesBox.addView(row)
+        if (hintLabel != null) {
+            phonesBox.addView(hintLabel)
+            et.post { et.requestFocus() }
+        }
     }
 
     private fun addEmail(value: String) {
@@ -728,7 +759,11 @@ class EditActivity : SahlActivity() {
                 savePill.isEnabled = true
                 if (id == null) { toast(R.string.save_failed); return@runBg }
                 toast(R.string.saved)
-                if (contactId == 0L) startActivity(Intent(this, DetailActivity::class.java).putExtra("id", id))
+                val appendMode = intent.getBooleanExtra(InsertOrEditHelper.EXTRA_APPEND_MODE, false)
+                setResult(RESULT_OK, Intent().putExtra("id", id))
+                if (contactId == 0L && !appendMode) {
+                    startActivity(Intent(this, DetailActivity::class.java).putExtra("id", id))
+                }
                 finish()
             }
         )

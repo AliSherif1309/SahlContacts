@@ -1,0 +1,55 @@
+name: Manual release Sahl Contacts
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Add the KEYSTORE_B64 and KEYSTORE_PASS secrets first"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Read app version
+        run: |
+          VERSION_NAME=$(grep -m1 'versionName = "' app/build.gradle.kts | sed 's/.*versionName = "\([^"]*\)".*/\1/')
+          if [ -z "$VERSION_NAME" ]; then echo "::error::Could not read versionName"; exit 1; fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          cache-disabled: true
+      - name: Run tests and build signed release APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest assembleRelease --no-daemon --console=plain
+      - name: Package APK and SHA256SUMS
+        run: |
+          APK_NAME="SahlContacts-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/*.apk "$APK_NAME"
+          sha256sum "$APK_NAME" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: Sahl Contacts v${{ env.VERSION_NAME }}
+          files: |
+            SahlContacts-v${{ env.VERSION_NAME }}.apk
+            SHA256SUMS.txt
+          generate_release_notes: true
+          make_latest: true
+      - name: Clean up signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

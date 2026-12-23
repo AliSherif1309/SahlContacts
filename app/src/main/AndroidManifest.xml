@@ -80,6 +80,17 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".InsertOrEditActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+            <!-- Appears in Android's chooser when adding a phone number to an existing or new contact -->
+            <intent-filter>
+                <action android:name="android.intent.action.INSERT_OR_EDIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="vnd.android.cursor.item/contact" />
+                <data android:mimeType="vnd.android.cursor.item/raw_contact" />
+                <data android:mimeType="vnd.android.cursor.item/person" />
+            </intent-filter>
+        </activity>
+
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".DuplicatesActivity" android:exported="false" />
         <activity android:name=".TrashActivity" android:exported="false" />
