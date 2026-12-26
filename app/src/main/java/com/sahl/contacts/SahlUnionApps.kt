@@ -59,7 +59,7 @@ object SahlUnionApps {
     }
 
     @Suppress("DEPRECATION")
-    private fun discover(c: Context): List<Entry> {
+    internal fun discover(c: Context): List<Entry> {
         val pm = c.packageManager
         val intent = Intent(ACTION).addCategory(Intent.CATEGORY_DEFAULT)
         val flags = PackageManager.GET_META_DATA or PackageManager.MATCH_DEFAULT_ONLY

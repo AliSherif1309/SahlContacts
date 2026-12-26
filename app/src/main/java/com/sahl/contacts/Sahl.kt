@@ -570,32 +570,16 @@ abstract class SahlActivity : Activity() {
     }
 
     private fun showSahlSuiteSheet() {
-        val pkgs = listOf(
-            "com.sahl.home",
-            "com.sahl.phone",
-            "com.sahl.contacts",
-            "com.sahl.messages",
-            "com.sahl.adhan",
-            "com.aly.trueqibla",
-            "com.sahl.qibla",
-            "com.sahl.files",
-            "com.sahl.gallery",
-            "com.sahl.camera",
-            "com.sahl.pdf",
-            "com.sahl.tools",
-            "com.sahl.timer",
-            "com.aly.sahlsync"
-        )
         val pm = packageManager
         val ar = resources.configuration.locales[0].language == "ar"
-        val installed = pkgs.mapNotNull { pkg ->
-            if (pkg == packageName) return@mapNotNull null
-            val launch = pm.getLaunchIntentForPackage(pkg) ?: return@mapNotNull null
-            val label = try {
-                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            } catch (_: Exception) { pkg }
-            val appIcon = try { pm.getApplicationIcon(pkg) } catch (_: Exception) { null }
-            Triple(label, appIcon, launch)
+        val installed = SahlUnionApps.discover(this).mapNotNull { entry ->
+            val launch = entry.component?.let {
+                Intent("com.sahl.action.UNION_APP")
+                    .addCategory(Intent.CATEGORY_DEFAULT)
+                    .setComponent(android.content.ComponentName(entry.pkg, it))
+            } ?: pm.getLaunchIntentForPackage(entry.pkg) ?: return@mapNotNull null
+            val appIcon = try { pm.getApplicationIcon(entry.pkg) } catch (_: Exception) { null }
+            Triple(entry.label, appIcon, launch)
         }
         val d = android.app.Dialog(this)
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -1089,6 +1073,16 @@ class SwipeRow(
         addView(rightBg, LayoutParams(-1, -1)); addView(leftBg, LayoutParams(-1, -1))
         content.setBackgroundColor(bg)
         addView(content, LayoutParams(-1, -2))
+    }
+
+    /** Resets swipe state immediately when a ListView row is recycled/rebound. */
+    fun resetSwipe() {
+        content.animate().cancel()
+        content.translationX = 0f
+        rightBg.visibility = View.INVISIBLE
+        leftBg.visibility = View.INVISIBLE
+        dragging = false
+        armed = false
     }
 
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {

@@ -29,12 +29,15 @@ data class TrashItem(
     val note: String?,
     val groupIds: Set<Long>,
     val events: List<CustomEvent>,
-    val account: Account
+    val account: Account,
+    val starred: Boolean = false
 )
 
 object TrashStore {
     private const val MAX_AGE_MS = 30L * 86_400_000L
     private fun file(c: Context) = File(c.filesDir, "trash.json")
+    private fun photosDir(c: Context) = File(c.filesDir, "trash_photos").apply { mkdirs() }
+    private fun photoFile(c: Context, uid: String) = File(photosDir(c), "$uid.jpg")
 
     @Synchronized
     fun list(c: Context): List<TrashItem> {
@@ -47,7 +50,11 @@ object TrashStore {
             for (i in 0 until arr.length()) {
                 val j = arr.getJSONObject(i)
                 val ts = j.optLong("deletedAt", 0L)
-                if (now - ts > MAX_AGE_MS) continue
+                val uid = j.getString("uid")
+                if (now - ts > MAX_AGE_MS) {
+                    photoFile(c, uid).delete()
+                    continue
+                }
                 val phones = ArrayList<PhoneNum>()
                 j.optJSONArray("phones")?.let { pa ->
                     for (k in 0 until pa.length()) {
@@ -67,7 +74,7 @@ object TrashStore {
                     }
                 }
                 out.add(TrashItem(
-                    j.getString("uid"), ts, j.optString("name"),
+                    uid, ts, j.optString("name"),
                     phones, emails,
                     j.optString("birthday").ifEmpty { null },
                     j.optString("company").ifEmpty { null },
@@ -77,7 +84,8 @@ object TrashStore {
                     j.optString("website").ifEmpty { null },
                     j.optString("note").ifEmpty { null },
                     gids, evs,
-                    Account(j.optString("accType").ifEmpty { null }, j.optString("accName").ifEmpty { null })
+                    Account(j.optString("accType").ifEmpty { null }, j.optString("accName").ifEmpty { null }),
+                    j.optBoolean("starred", false)
                 ))
             }
             if (out.size != arr.length()) write(c, out)
@@ -100,32 +108,51 @@ object TrashStore {
                 .put("jobTitle", x.jobTitle ?: "").put("nickname", x.nickname ?: "")
                 .put("address", x.address ?: "").put("website", x.website ?: "")
                 .put("note", x.note ?: "")
-                .put("accType", x.account.type ?: "").put("accName", x.account.name ?: ""))
+                .put("accType", x.account.type ?: "").put("accName", x.account.name ?: "")
+                .put("starred", x.starred))
         }
         try { file(c).writeText(arr.toString()) } catch (e: Exception) { }
     }
 
     fun save(c: Context, f: Full): TrashItem {
+        val uid = "${f.id}_${System.currentTimeMillis()}"
+        try {
+            val bmp = Thumbs.decodeContactPhoto(c, f.id, 512)
+            if (bmp != null) {
+                photoFile(c, uid).outputStream().use { out ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                }
+            }
+        } catch (_: Exception) { }
         val item = TrashItem(
-            "${f.id}_${System.currentTimeMillis()}", System.currentTimeMillis(),
+            uid, System.currentTimeMillis(),
             f.name, f.phones, f.emails, f.birthday, f.company, f.jobTitle, f.nickname,
-            f.address, f.website, f.note, f.groupIds, f.events, f.account
+            f.address, f.website, f.note, f.groupIds, f.events, f.account, f.starred
         )
         write(c, listOf(item) + list(c))
         return item
     }
 
     fun restore(c: Context, item: TrashItem): Long? {
+        val pf = photoFile(c, item.uid)
+        val photoBytes = try { if (pf.exists()) pf.readBytes() else null } catch (_: Exception) { null }
         val id = Repo.save(
             c, null, item.account, item.name, item.phones, item.emails,
-            item.birthday, item.company, item.note, item.groupIds, null,
+            item.birthday, item.company, item.note, item.groupIds, photoBytes,
             emptyList(), item.jobTitle, item.nickname, item.address, item.website, item.events
         )
-        if (id != null) write(c, list(c).filter { it.uid != item.uid })
+        if (id != null) {
+            if (item.starred) Repo.setStar(c, id, true)
+            pf.delete()
+            write(c, list(c).filter { it.uid != item.uid })
+        }
         return id
     }
 
-    fun clear(c: Context) { write(c, emptyList()) }
+    fun clear(c: Context) {
+        try { photosDir(c).listFiles()?.forEach { it.delete() } } catch (_: Exception) { }
+        write(c, emptyList())
+    }
 }
 
 class TrashActivity : SahlActivity() {
@@ -373,33 +400,79 @@ class TrashActivity : SahlActivity() {
 
 object AutoBackup {
     private const val INTERVAL_MS = 7L * 86_400_000L
+    private const val KEEP_LAST = 5
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun enabled(c: Context) = Sahl.prefs(c).getBoolean("auto_backup_on", false)
     fun treeUri(c: Context): Uri? = Sahl.prefs(c).getString("auto_backup_uri", null)?.let { Uri.parse(it) }
 
-    fun runIfDue(c: Context) {
+    fun runIfDue(c: Context, blocking: Boolean = false) {
         if (!enabled(c)) return
         val tree = treeUri(c) ?: return
         val p = Sahl.prefs(c)
         val last = p.getLong("auto_backup_last", 0L)
         if (System.currentTimeMillis() - last < INTERVAL_MS) return
-        Thread {
+        val work = Runnable {
+            if (!running.compareAndSet(false, true)) return@Runnable
             try {
                 val docId = DocumentsContract.getTreeDocumentId(tree)
                 val dirUri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
                 val name = "SahlContacts-" + java.time.LocalDate.now() + ".vcf"
-                val outUri = DocumentsContract.createDocument(c.contentResolver, dirUri, "text/x-vcard", name) ?: return@Thread
+                val outUri = DocumentsContract.createDocument(c.contentResolver, dirUri, "text/x-vcard", name) ?: return@Runnable
+                val lookups = Repo.list(c).mapNotNull { it.lookup.takeIf { k -> k.isNotEmpty() } }
                 c.contentResolver.openOutputStream(outUri)?.use { out ->
-                    for (person in Repo.list(c)) {
-                        if (person.lookup.isEmpty()) continue
-                        try {
-                            c.contentResolver.openInputStream(Uri.withAppendedPath(
-                                android.provider.ContactsContract.Contacts.CONTENT_VCARD_URI, person.lookup))?.use { it.copyTo(out) }
-                        } catch (e: Exception) { }
+                    for (chunk in lookups.chunked(50)) {
+                        val batchOk = try {
+                            val multiUri = Uri.withAppendedPath(
+                                android.provider.ContactsContract.Contacts.CONTENT_MULTI_VCARD_URI,
+                                Uri.encode(chunk.joinToString(":"))
+                            )
+                            c.contentResolver.openInputStream(multiUri)?.use { it.copyTo(out); true } ?: false
+                        } catch (_: Exception) { false }
+                        if (!batchOk) {
+                            for (lk in chunk) {
+                                try {
+                                    c.contentResolver.openInputStream(Uri.withAppendedPath(
+                                        android.provider.ContactsContract.Contacts.CONTENT_VCARD_URI, lk
+                                    ))?.use { it.copyTo(out) }
+                                } catch (_: Exception) { }
+                            }
+                        }
                     }
                 }
                 p.edit().putLong("auto_backup_last", System.currentTimeMillis()).apply()
-            } catch (e: Exception) { }
-        }.start()
+                pruneOldBackups(c, tree, docId)
+            } catch (_: Exception) {
+            } finally {
+                running.set(false)
+            }
+        }
+        if (blocking) work.run() else Sahl.bgExecutor.execute(work)
+    }
+
+    private fun pruneOldBackups(c: Context, tree: Uri, docId: String) {
+        try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val found = ArrayList<Pair<String, String>>()
+            c.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use {
+                while (it.moveToNext()) {
+                    val id = it.getString(0) ?: continue
+                    val name = it.getString(1) ?: continue
+                    if (name.startsWith("SahlContacts-") && name.endsWith(".vcf")) {
+                        found.add(name to id)
+                    }
+                }
+            }
+            val toDelete = found.sortedByDescending { it.first }.drop(KEEP_LAST)
+            for ((_, id) in toDelete) {
+                try {
+                    DocumentsContract.deleteDocument(c.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))
+                } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
     }
 }

@@ -75,12 +75,14 @@ object Repo {
 
     fun list(c: Context): List<Person> {
         val cr = c.contentResolver
+        val cc = Sahl.countryCode(c)
         val nums = HashMap<Long, MutableList<String>>()
         cr.query(Phone.CONTENT_URI, arrayOf(Phone.CONTACT_ID, Phone.NUMBER), null, null, null)?.use {
             while (it.moveToNext()) {
                 val n = it.getString(1) ?: continue
                 val l = nums.getOrPut(it.getLong(0)) { mutableListOf() }
-                if (l.none { x -> Norm.phoneKey(x) == Norm.phoneKey(n) }) l.add(n)
+                val key = LastCalledMatcher.canonicalKey(n, cc)
+                if (l.none { x -> LastCalledMatcher.canonicalKey(x, cc) == key }) l.add(n)
             }
         }
         val companies = HashMap<Long, String>()
@@ -206,9 +208,64 @@ object Repo {
         return list.sortedBy { if (it.second.type == "com.google") 0 else 1 }
     }
 
+    /** Fast query returning only starred contacts without scanning the entire Data table. */
+    fun favorites(c: Context, hidden: Set<String> = emptySet(), limit: Int = Int.MAX_VALUE): List<Person> {
+        val cr = c.contentResolver
+        val cc = Sahl.countryCode(c)
+        val starredRows = ArrayList<Triple<Long, String, Pair<String, String?>>>()
+        val ids = ArrayList<Long>()
+        cr.query(
+            Contacts.CONTENT_URI,
+            arrayOf(Contacts._ID, Contacts.LOOKUP_KEY, Contacts.DISPLAY_NAME_PRIMARY, Contacts.PHOTO_THUMBNAIL_URI),
+            "${Contacts.STARRED}=1",
+            null,
+            Contacts.DISPLAY_NAME_PRIMARY
+        )?.use {
+            while (it.moveToNext()) {
+                val id = it.getLong(0)
+                val lookup = it.getString(1) ?: ""
+                if (lookup in hidden) continue
+                val name = it.getString(2) ?: ""
+                val photo = it.getString(3)
+                starredRows.add(Triple(id, lookup, name to photo))
+                ids.add(id)
+            }
+        }
+        if (starredRows.isEmpty()) return emptyList()
+        val nums = HashMap<Long, MutableList<String>>()
+        for (chunk in ids.chunked(200)) {
+            val ph = chunk.joinToString(",") { "?" }
+            cr.query(
+                Phone.CONTENT_URI,
+                arrayOf(Phone.CONTACT_ID, Phone.NUMBER),
+                "${Phone.CONTACT_ID} IN ($ph)",
+                chunk.map { it.toString() }.toTypedArray(),
+                null
+            )?.use {
+                while (it.moveToNext()) {
+                    val n = it.getString(1) ?: continue
+                    val l = nums.getOrPut(it.getLong(0)) { mutableListOf() }
+                    val key = LastCalledMatcher.canonicalKey(n, cc)
+                    if (l.none { x -> LastCalledMatcher.canonicalKey(x, cc) == key }) l.add(n)
+                }
+            }
+        }
+        val out = ArrayList<Person>(starredRows.size)
+        for ((id, lookup, meta) in starredRows) {
+            val n = nums[id] ?: emptyList()
+            val name = meta.first.takeIf { it.isNotBlank() } ?: n.firstOrNull() ?: continue
+            val sec = Norm.section(name)
+            val dig = n.joinToString(" ") { x -> Norm.digits(x) + " " + Norm.phoneKey(x) }
+            out.add(Person(id, lookup, name, meta.second, true, n, Norm.text(name), sec, dig))
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
     /** Loads a contact. editOnly = only the editable raw contacts' rows. */
     fun full(c: Context, contactId: Long, editOnly: Boolean): Full? {
         val cr = c.contentResolver
+        val cc = Sahl.countryCode(c)
         var lookup = ""; var starred = false; var display = ""
         cr.query(ContentUris.withAppendedId(Contacts.CONTENT_URI, contactId),
             arrayOf(Contacts.LOOKUP_KEY, Contacts.STARRED, Contacts.DISPLAY_NAME_PRIMARY), null, null, null)?.use {
@@ -234,8 +291,10 @@ object Repo {
                 val d4 = it.getString(5)
                 when (mime) {
                     StructuredName.CONTENT_ITEM_TYPE -> if (v != null && (name == null || rowRawId == raw.first)) name = v
-                    Phone.CONTENT_ITEM_TYPE -> if (v != null && phones.none { p -> Norm.phoneKey(p.number) == Norm.phoneKey(v) })
-                        phones.add(PhoneNum(v, d2))
+                    Phone.CONTENT_ITEM_TYPE -> if (v != null) {
+                        val key = LastCalledMatcher.canonicalKey(v, cc)
+                        if (phones.none { p -> LastCalledMatcher.canonicalKey(p.number, cc) == key }) phones.add(PhoneNum(v, d2))
+                    }
                     Email.CONTENT_ITEM_TYPE -> if (v != null && v !in emails) emails.add(v)
                     Event.CONTENT_ITEM_TYPE -> if (v != null) {
                         if (d2 == Event.TYPE_BIRTHDAY) bday = v
@@ -320,6 +379,59 @@ object Repo {
     fun setStar(c: Context, id: Long, on: Boolean) {
         c.contentResolver.update(ContentUris.withAppendedId(Contacts.CONTENT_URI, id),
             ContentValues().apply { put(Contacts.STARRED, if (on) 1 else 0) }, null, null)
+        Sahl.announce(c, Sahl.EVENT_CONTACTS_CHANGED)
+    }
+
+    /** Appends text ONLY to the contact's Note row on its primary raw contact without touching any other field. */
+    fun appendNote(c: Context, contactId: Long, noteText: String): Boolean {
+        val added = noteText.trim()
+        if (added.isEmpty()) return false
+        val raw = editableRaws(c, contactId).firstOrNull() ?: return false
+        val rawId = raw.first
+        var noteDataId: Long? = null
+        var existingNote: String? = null
+        c.contentResolver.query(
+            Data.CONTENT_URI,
+            arrayOf(Data._ID, Data.DATA1),
+            "${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?",
+            arrayOf(rawId.toString(), Note.CONTENT_ITEM_TYPE),
+            "${Data._ID} ASC"
+        )?.use {
+            if (it.moveToFirst()) {
+                noteDataId = it.getLong(0)
+                existingNote = it.getString(1)
+            }
+        }
+        val merged = listOfNotNull(existingNote?.trim()?.takeIf { it.isNotEmpty() }, added).joinToString("\n")
+        return try {
+            val op = if (noteDataId != null) {
+                ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+                    .withSelection("${Data._ID}=?", arrayOf(noteDataId.toString()))
+                    .withValue(Note.NOTE, merged)
+                    .build()
+            } else {
+                ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                    .withValue(Data.RAW_CONTACT_ID, rawId)
+                    .withValue(Data.MIMETYPE, Note.CONTENT_ITEM_TYPE)
+                    .withValue(Note.NOTE, merged)
+                    .build()
+            }
+            c.contentResolver.applyBatch(ContactsContract.AUTHORITY, arrayListOf(op))
+            Sahl.announce(c, Sahl.EVENT_CONTACTS_CHANGED)
+            true
+        } catch (_: Exception) { false }
+    }
+
+    /** Returns the account of a specific raw contact row, or null. */
+    fun accountOfGroup(c: Context, groupId: Long): Account? {
+        c.contentResolver.query(
+            ContentUris.withAppendedId(Groups.CONTENT_URI, groupId),
+            arrayOf(Groups.ACCOUNT_TYPE, Groups.ACCOUNT_NAME),
+            null, null, null
+        )?.use {
+            if (it.moveToFirst()) return Account(it.getString(0), it.getString(1))
+        }
+        return null
     }
 
     fun delete(c: Context, id: Long, lookup: String) {
@@ -328,8 +440,19 @@ object Repo {
         c.contentResolver.delete(uri, null, null)
     }
 
+    private data class ExistingDataRow(
+        val id: Long,
+        val mime: String,
+        val d1: String?,
+        val d2: Int,
+        val d3: String?,
+        val d4: String?
+    )
+
     /**
-     * Saves a contact. rawId == null creates a new one in [account].
+     * Saves a contact non-destructively. rawId == null creates a new one in [account].
+     * When updating an existing rawId, only changed rows are modified — untouched fields,
+     * custom labels, structured name parts, secondary rows, and otherRawIds are preserved.
      * Returns the contact id, or null on failure.
      */
     fun save(
@@ -337,78 +460,223 @@ object Repo {
         birthday: String?, company: String?, note: String?, groupIds: Set<Long>, photo: ByteArray?,
         otherRawIds: List<Long> = emptyList(),
         jobTitle: String? = null, nickname: String? = null, address: String? = null, website: String? = null,
-        events: List<CustomEvent> = emptyList()
+        events: List<CustomEvent> = emptyList(),
+        removePhoto: Boolean = false
     ): Long? {
         val ops = ArrayList<ContentProviderOperation>()
-        fun row(mime: String): ContentProviderOperation.Builder {
+        val cleanName = name.trim()
+        val cleanCompany = company?.trim().orEmpty()
+        val cleanJobTitle = jobTitle?.trim().orEmpty()
+        val cleanNote = note?.trim().orEmpty()
+        val cleanNick = nickname?.trim().orEmpty()
+        val cleanAddr = address?.trim().orEmpty()
+        val cleanWeb = website?.trim().orEmpty()
+        val cleanBday = birthday?.trim().orEmpty()
+
+        fun insertRow(mime: String): ContentProviderOperation.Builder {
             val b = ContentProviderOperation.newInsert(Data.CONTENT_URI).withValue(Data.MIMETYPE, mime)
             return if (rawId == null) b.withValueBackReference(Data.RAW_CONTACT_ID, 0) else b.withValue(Data.RAW_CONTACT_ID, rawId)
         }
+        fun deleteRow(id: Long) = ContentProviderOperation.newDelete(Data.CONTENT_URI)
+            .withSelection("${Data._ID}=?", arrayOf(id.toString())).build()
+        fun updateRow(id: Long) = ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+            .withSelection("${Data._ID}=?", arrayOf(id.toString()))
+
         if (rawId == null) {
             ops.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI)
                 .withValue(RawContacts.ACCOUNT_TYPE, account.type)
                 .withValue(RawContacts.ACCOUNT_NAME, account.name).build())
+            if (cleanName.isNotEmpty()) ops.add(insertRow(StructuredName.CONTENT_ITEM_TYPE).withValue(StructuredName.DISPLAY_NAME, cleanName).build())
+            for (p in phones) if (p.number.isNotBlank())
+                ops.add(insertRow(Phone.CONTENT_ITEM_TYPE).withValue(Phone.NUMBER, p.number.trim()).withValue(Phone.TYPE, p.type).build())
+            for (e in emails) if (e.isNotBlank())
+                ops.add(insertRow(Email.CONTENT_ITEM_TYPE).withValue(Email.ADDRESS, e.trim()).withValue(Email.TYPE, Email.TYPE_OTHER).build())
+            if (cleanBday.isNotEmpty())
+                ops.add(insertRow(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, cleanBday).withValue(Event.TYPE, Event.TYPE_BIRTHDAY).build())
+            for (ev in events) if (ev.date.isNotBlank()) {
+                val b = insertRow(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, ev.date.trim()).withValue(Event.TYPE, ev.type)
+                if (!ev.label.isNullOrBlank()) b.withValue(Event.LABEL, ev.label)
+                ops.add(b.build())
+            }
+            if (cleanCompany.isNotEmpty() || cleanJobTitle.isNotEmpty()) {
+                val b = insertRow(Organization.CONTENT_ITEM_TYPE)
+                if (cleanCompany.isNotEmpty()) b.withValue(Organization.COMPANY, cleanCompany)
+                if (cleanJobTitle.isNotEmpty()) b.withValue(Organization.TITLE, cleanJobTitle)
+                ops.add(b.build())
+            }
+            if (cleanNote.isNotEmpty()) ops.add(insertRow(Note.CONTENT_ITEM_TYPE).withValue(Note.NOTE, cleanNote).build())
+            if (cleanNick.isNotEmpty()) ops.add(insertRow(Nickname.CONTENT_ITEM_TYPE).withValue(Nickname.NAME, cleanNick).build())
+            if (cleanAddr.isNotEmpty()) ops.add(insertRow(StructuredPostal.CONTENT_ITEM_TYPE).withValue(StructuredPostal.FORMATTED_ADDRESS, cleanAddr).build())
+            if (cleanWeb.isNotEmpty()) ops.add(insertRow(Website.CONTENT_ITEM_TYPE).withValue(Website.URL, cleanWeb).build())
+            for (g in groupIds) ops.add(insertRow(GroupMembership.CONTENT_ITEM_TYPE).withValue(GroupMembership.GROUP_ROW_ID, g).build())
+            if (photo != null) ops.add(insertRow(Photo.CONTENT_ITEM_TYPE).withValue(Photo.PHOTO, photo).build())
         } else {
-            val managed = mutableListOf(StructuredName.CONTENT_ITEM_TYPE, Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE,
-                Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE, GroupMembership.CONTENT_ITEM_TYPE,
-                Nickname.CONTENT_ITEM_TYPE, StructuredPostal.CONTENT_ITEM_TYPE, Website.CONTENT_ITEM_TYPE,
-                Event.CONTENT_ITEM_TYPE)
-            if (photo != null) managed.add(Photo.CONTENT_ITEM_TYPE)
-            for (m in managed) ops.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
-                .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?", arrayOf(rawId.toString(), m)).build())
-        }
-        if (name.isNotBlank()) ops.add(row(StructuredName.CONTENT_ITEM_TYPE).withValue(StructuredName.DISPLAY_NAME, name.trim()).build())
-        for (p in phones) if (p.number.isNotBlank())
-            ops.add(row(Phone.CONTENT_ITEM_TYPE).withValue(Phone.NUMBER, p.number.trim()).withValue(Phone.TYPE, p.type).build())
-        for (e in emails) if (e.isNotBlank())
-            ops.add(row(Email.CONTENT_ITEM_TYPE).withValue(Email.ADDRESS, e.trim()).withValue(Email.TYPE, Email.TYPE_OTHER).build())
-        if (!birthday.isNullOrBlank())
-            ops.add(row(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, birthday).withValue(Event.TYPE, Event.TYPE_BIRTHDAY).build())
-        for (ev in events) if (ev.date.isNotBlank()) {
-            val b = row(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, ev.date).withValue(Event.TYPE, ev.type)
-            if (!ev.label.isNullOrBlank()) b.withValue(Event.LABEL, ev.label)
-            ops.add(b.build())
-        }
-        if (!company.isNullOrBlank() || !jobTitle.isNullOrBlank()) {
-            val b = row(Organization.CONTENT_ITEM_TYPE)
-            if (!company.isNullOrBlank()) b.withValue(Organization.COMPANY, company.trim())
-            if (!jobTitle.isNullOrBlank()) b.withValue(Organization.TITLE, jobTitle.trim())
-            ops.add(b.build())
-        }
-        if (!note.isNullOrBlank()) ops.add(row(Note.CONTENT_ITEM_TYPE).withValue(Note.NOTE, note.trim()).build())
-        if (!nickname.isNullOrBlank()) ops.add(row(Nickname.CONTENT_ITEM_TYPE).withValue(Nickname.NAME, nickname.trim()).build())
-        if (!address.isNullOrBlank()) ops.add(row(StructuredPostal.CONTENT_ITEM_TYPE).withValue(StructuredPostal.FORMATTED_ADDRESS, address.trim()).build())
-        if (!website.isNullOrBlank()) ops.add(row(Website.CONTENT_ITEM_TYPE).withValue(Website.URL, website.trim()).build())
-        for (g in groupIds) ops.add(row(GroupMembership.CONTENT_ITEM_TYPE).withValue(GroupMembership.GROUP_ROW_ID, g).build())
-        if (photo != null) ops.add(row(Photo.CONTENT_ITEM_TYPE).withValue(Photo.PHOTO, photo).build())
-
-        // Keep secondary editable raw contacts in sync so edited/deleted numbers don't stay behind
-        val otherOps = ArrayList<ContentProviderOperation>()
-        if (rawId != null) {
-            val synced = listOf(Phone.CONTENT_ITEM_TYPE, Email.CONTENT_ITEM_TYPE, Organization.CONTENT_ITEM_TYPE,
-                Note.CONTENT_ITEM_TYPE, Nickname.CONTENT_ITEM_TYPE, StructuredPostal.CONTENT_ITEM_TYPE,
-                Website.CONTENT_ITEM_TYPE, Event.CONTENT_ITEM_TYPE)
-            for (oid in otherRawIds) {
-                for (m in synced) otherOps.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
-                    .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?", arrayOf(oid.toString(), m)).build())
-                if (name.isNotBlank()) {
-                    otherOps.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
-                        .withSelection("${Data.RAW_CONTACT_ID}=? AND ${Data.MIMETYPE}=?",
-                            arrayOf(oid.toString(), StructuredName.CONTENT_ITEM_TYPE)).build())
-                    otherOps.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
-                        .withValue(Data.RAW_CONTACT_ID, oid)
-                        .withValue(Data.MIMETYPE, StructuredName.CONTENT_ITEM_TYPE)
-                        .withValue(StructuredName.DISPLAY_NAME, name.trim()).build())
+            val existing = HashMap<String, MutableList<ExistingDataRow>>()
+            c.contentResolver.query(
+                Data.CONTENT_URI,
+                arrayOf(Data._ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3, Data.DATA4),
+                "${Data.RAW_CONTACT_ID}=?",
+                arrayOf(rawId.toString()),
+                "${Data._ID} ASC"
+            )?.use {
+                while (it.moveToNext()) {
+                    val row = ExistingDataRow(
+                        id = it.getLong(0),
+                        mime = it.getString(1) ?: continue,
+                        d1 = it.getString(2),
+                        d2 = it.getInt(3),
+                        d3 = it.getString(4),
+                        d4 = it.getString(5)
+                    )
+                    existing.getOrPut(row.mime) { mutableListOf() }.add(row)
                 }
             }
-        }
-        return try {
-            val res = try {
-                c.contentResolver.applyBatch(ContactsContract.AUTHORITY, ArrayList(ops + otherOps))
-            } catch (e: Exception) {
-                if (otherOps.isEmpty()) throw e
-                c.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+
+            // StructuredName: preserve given/family/prefix/suffix/phonetic when unchanged
+            val nameRows = existing[StructuredName.CONTENT_ITEM_TYPE].orEmpty()
+            val firstName = nameRows.firstOrNull()
+            if (firstName == null) {
+                if (cleanName.isNotEmpty()) ops.add(insertRow(StructuredName.CONTENT_ITEM_TYPE).withValue(StructuredName.DISPLAY_NAME, cleanName).build())
+            } else if (cleanName.isEmpty()) {
+                ops.add(deleteRow(firstName.id))
+            } else if ((firstName.d1 ?: "").trim() != cleanName) {
+                ops.add(updateRow(firstName.id).withValue(StructuredName.DISPLAY_NAME, cleanName).build())
             }
+
+            // Phone: diff by canonical key, preserve custom labels & untouched rows
+            val cc = Sahl.countryCode(c)
+            val oldPhones = existing[Phone.CONTENT_ITEM_TYPE].orEmpty().toMutableList()
+            for (p in phones) {
+                val num = p.number.trim()
+                if (num.isEmpty()) continue
+                val key = LastCalledMatcher.canonicalKey(num, cc)
+                val matchIdx = oldPhones.indexOfFirst { (it.d1 ?: "").trim() == num }
+                    .takeIf { it >= 0 }
+                    ?: oldPhones.indexOfFirst { key.isNotEmpty() && LastCalledMatcher.canonicalKey(it.d1 ?: "", cc) == key }
+                if (matchIdx >= 0) {
+                    val old = oldPhones.removeAt(matchIdx)
+                    val sameNum = (old.d1 ?: "").trim() == num
+                    val sameType = old.d2 == p.type
+                    if (!sameNum || !sameType) {
+                        val b = updateRow(old.id).withValue(Phone.NUMBER, num).withValue(Phone.TYPE, p.type)
+                        if (sameType && !old.d3.isNullOrBlank()) b.withValue(Phone.LABEL, old.d3)
+                        ops.add(b.build())
+                    }
+                } else {
+                    ops.add(insertRow(Phone.CONTENT_ITEM_TYPE).withValue(Phone.NUMBER, num).withValue(Phone.TYPE, p.type).build())
+                }
+            }
+            for (old in oldPhones) ops.add(deleteRow(old.id))
+
+            // Email: diff by address, preserve existing type & custom label
+            val oldEmails = existing[Email.CONTENT_ITEM_TYPE].orEmpty().toMutableList()
+            for (rawEmail in emails) {
+                val addr = rawEmail.trim()
+                if (addr.isEmpty()) continue
+                val matchIdx = oldEmails.indexOfFirst { (it.d1 ?: "").trim().equals(addr, ignoreCase = true) }
+                if (matchIdx >= 0) {
+                    val old = oldEmails.removeAt(matchIdx)
+                    if ((old.d1 ?: "").trim() != addr) {
+                        ops.add(updateRow(old.id).withValue(Email.ADDRESS, addr).build())
+                    }
+                } else {
+                    ops.add(insertRow(Email.CONTENT_ITEM_TYPE).withValue(Email.ADDRESS, addr).withValue(Email.TYPE, Email.TYPE_OTHER).build())
+                }
+            }
+            for (old in oldEmails) ops.add(deleteRow(old.id))
+
+            // Events: preserve birthday & custom event labels
+            val oldEvents = existing[Event.CONTENT_ITEM_TYPE].orEmpty().toMutableList()
+            val oldBdays = oldEvents.filter { it.d2 == Event.TYPE_BIRTHDAY }
+            val oldOtherEvents = oldEvents.filter { it.d2 != Event.TYPE_BIRTHDAY }.toMutableList()
+            val firstBday = oldBdays.firstOrNull()
+            if (cleanBday.isEmpty()) {
+                for (b in oldBdays) ops.add(deleteRow(b.id))
+            } else if (firstBday == null) {
+                ops.add(insertRow(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, cleanBday).withValue(Event.TYPE, Event.TYPE_BIRTHDAY).build())
+            } else if ((firstBday.d1 ?: "").trim() != cleanBday) {
+                ops.add(updateRow(firstBday.id).withValue(Event.START_DATE, cleanBday).build())
+            }
+            for (ev in events) {
+                val dt = ev.date.trim()
+                if (dt.isEmpty()) continue
+                val matchIdx = oldOtherEvents.indexOfFirst { (it.d1 ?: "").trim() == dt && it.d2 == ev.type }
+                if (matchIdx >= 0) {
+                    val old = oldOtherEvents.removeAt(matchIdx)
+                    if (!ev.label.isNullOrBlank() && ev.label != old.d3) {
+                        ops.add(updateRow(old.id).withValue(Event.LABEL, ev.label).build())
+                    }
+                } else {
+                    val b = insertRow(Event.CONTENT_ITEM_TYPE).withValue(Event.START_DATE, dt).withValue(Event.TYPE, ev.type)
+                    if (!ev.label.isNullOrBlank()) b.withValue(Event.LABEL, ev.label)
+                    ops.add(b.build())
+                }
+            }
+            for (old in oldOtherEvents) ops.add(deleteRow(old.id))
+
+            // Organization: update first row only so secondary orgs & extra columns are preserved
+            val firstOrg = existing[Organization.CONTENT_ITEM_TYPE]?.firstOrNull()
+            if (cleanCompany.isEmpty() && cleanJobTitle.isEmpty()) {
+                if (firstOrg != null) ops.add(deleteRow(firstOrg.id))
+            } else if (firstOrg == null) {
+                val b = insertRow(Organization.CONTENT_ITEM_TYPE)
+                if (cleanCompany.isNotEmpty()) b.withValue(Organization.COMPANY, cleanCompany)
+                if (cleanJobTitle.isNotEmpty()) b.withValue(Organization.TITLE, cleanJobTitle)
+                ops.add(b.build())
+            } else if ((firstOrg.d1 ?: "").trim() != cleanCompany || (firstOrg.d4 ?: "").trim() != cleanJobTitle) {
+                ops.add(updateRow(firstOrg.id)
+                    .withValue(Organization.COMPANY, cleanCompany.ifEmpty { null })
+                    .withValue(Organization.TITLE, cleanJobTitle.ifEmpty { null })
+                    .build())
+            }
+
+            // Single-value fields: update first row only so secondary rows are preserved
+            fun syncSingle(mime: String, colName: String, value: String) {
+                val first = existing[mime]?.firstOrNull()
+                if (value.isEmpty()) {
+                    if (first != null) ops.add(deleteRow(first.id))
+                } else if (first == null) {
+                    ops.add(insertRow(mime).withValue(colName, value).build())
+                } else if ((first.d1 ?: "").trim() != value) {
+                    ops.add(updateRow(first.id).withValue(colName, value).build())
+                }
+            }
+            syncSingle(Note.CONTENT_ITEM_TYPE, Note.NOTE, cleanNote)
+            syncSingle(Nickname.CONTENT_ITEM_TYPE, Nickname.NAME, cleanNick)
+            syncSingle(StructuredPostal.CONTENT_ITEM_TYPE, StructuredPostal.FORMATTED_ADDRESS, cleanAddr)
+            syncSingle(Website.CONTENT_ITEM_TYPE, Website.URL, cleanWeb)
+
+            // Groups: diff by group row id
+            val oldGroups = existing[GroupMembership.CONTENT_ITEM_TYPE].orEmpty()
+            val oldGroupIds = HashSet<Long>()
+            for (g in oldGroups) {
+                val gid = g.d1?.toLongOrNull()
+                if (gid != null && gid in groupIds) oldGroupIds.add(gid)
+                else ops.add(deleteRow(g.id))
+            }
+            for (gid in groupIds) if (gid !in oldGroupIds) {
+                ops.add(insertRow(GroupMembership.CONTENT_ITEM_TYPE).withValue(GroupMembership.GROUP_ROW_ID, gid).build())
+            }
+
+            // Photo: replace if provided, delete if removePhoto requested, otherwise leave untouched
+            val oldPhotos = existing[Photo.CONTENT_ITEM_TYPE].orEmpty()
+            if (photo != null) {
+                val firstPhoto = oldPhotos.firstOrNull()
+                if (firstPhoto != null) {
+                    ops.add(updateRow(firstPhoto.id).withValue(Photo.PHOTO, photo).build())
+                } else {
+                    ops.add(insertRow(Photo.CONTENT_ITEM_TYPE).withValue(Photo.PHOTO, photo).build())
+                }
+            } else if (removePhoto) {
+                for (p in oldPhotos) ops.add(deleteRow(p.id))
+            }
+        }
+
+        // Never delete rows from otherRawIds — preserving secondary raw contacts prevents silent data loss.
+        return try {
+            val res = if (ops.isNotEmpty()) {
+                c.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            } else emptyArray()
             val raw = rawId ?: ContentUris.parseId(res[0].uri!!)
             var cid: Long? = null
             c.contentResolver.query(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw),

@@ -332,13 +332,25 @@ class SettingsActivity : SahlActivity() {
         val uri = data?.data ?: return
         if (res != RESULT_OK) return
         if (req == 31) {
-            // Hand the file to Android's own vCard importer
-            try {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                )
-            } catch (_: Exception) { toast(R.string.save_failed) }
+            runBg({
+                try {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        VcfImporter.importStream(this, input)
+                    } ?: -1
+                } catch (_: Exception) { -1 }
+            }) { imported ->
+                if (imported > 0) {
+                    Toast.makeText(this, getString(R.string.imported_count, imported), Toast.LENGTH_LONG).show()
+                } else {
+                    // Fallback to Android's own vCard importer if parsing yields 0 or fails
+                    try {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        )
+                    } catch (_: Exception) { toast(R.string.save_failed) }
+                }
+            }
             return
         }
         if (req == 32) {

@@ -25,6 +25,7 @@ class MainActivity : SahlActivity() {
     private var groupFilter: String? = null
     private var bdayIds: Set<Long> = emptySet()
     private var talkedKeys: Set<String> = emptySet()
+    private var hiddenCache: Set<String> = emptySet()
     private var query = ""
     private var queryWords: List<String> = emptyList()
     private var selectMode = false
@@ -248,13 +249,13 @@ class MainActivity : SahlActivity() {
             val r = recentNums.take(40).mapNotNull { byKey[Norm.phoneKey(it)] }.distinctBy { it.id }.take(12)
             val bd = try { Repo.birthdaysThisMonth(this) } catch (_: Exception) { emptySet() }
             val talked = recentNums.map { Norm.phoneKey(it) }.toSet()
+            hiddenCache = Vault.hidden(this)
             LoadedData(p, g, m, r, bd, talked)
         }) { data ->
             all = data.all; groups = data.groups; members = data.members
             recent = data.recent; bdayIds = data.bdayIds; talkedKeys = data.talkedKeys
             val gf = groupFilter
             if (gf != null && !gf.startsWith("*") && !groups.containsKey(gf)) groupFilter = null
-            Thumbs.clear()
             buildChips(); buildTop(); filter()
             FavWidget.refresh(this)
         }
@@ -296,7 +297,7 @@ class MainActivity : SahlActivity() {
     /** Favorites and Recent rows at the top of the list. */
     private fun buildTop() {
         top.removeAllViews()
-        val hidden = Vault.hidden(this)
+        val hidden = hiddenCache
         fun strip(title: Int, people: List<Person>) {
             if (people.isEmpty()) return
             top.addView(label(getString(title)).apply { setPaddingRelative(px(20), px(10), 0, px(6)) })
@@ -331,7 +332,7 @@ class MainActivity : SahlActivity() {
         val gfKey = groupFilter
         val smart = gfKey != null && gfKey.startsWith("*")
         val inGroup = if (smart) null else groupFilter?.let { t -> groups[t]?.flatMap { members[it] ?: emptySet() }?.toSet() ?: emptySet() }
-        val hidden = Vault.hidden(this)
+        val hidden = hiddenCache
         shown = all.filter { p ->
             visible(p, hidden) && (inGroup == null || p.id in inGroup) && (!smart || smartMatch(gfKey!!, p)) &&
                 (words.isEmpty() || words.all { w -> p.key.contains(w) || p.searchBlob.contains(w) } || (dq.length >= 3 && p.digits.contains(dq)))
@@ -370,8 +371,8 @@ class MainActivity : SahlActivity() {
     }
 
     private fun toggleVault() {
-        if (Vault.unlocked()) { Vault.lock(); lockBtn.alpha = 0.6f; buildTop(); filter() }
-        else Vault.unlock(this) { lockBtn.alpha = 1f; buildTop(); filter() }
+        if (Vault.unlocked()) { Vault.lock(); lockBtn.alpha = 0.6f; hiddenCache = Vault.hidden(this); buildTop(); filter() }
+        else Vault.unlock(this) { lockBtn.alpha = 1f; hiddenCache = Vault.hidden(this); buildTop(); filter() }
     }
 
     private fun initial(p: Person) = p.section.let { if (it == "#") p.name.take(1) else it }
@@ -430,10 +431,11 @@ class MainActivity : SahlActivity() {
     }
 
     private fun updateSelectUi() {
+        val countSelected = selectedPeople().size
         selectBar.visibility = if (selectMode) View.VISIBLE else View.GONE
-        bulkBar.visibility = if (selectMode && selected.isNotEmpty()) View.VISIBLE else View.GONE
+        bulkBar.visibility = if (selectMode && countSelected > 0) View.VISIBLE else View.GONE
         fabBtn.visibility = if (selectMode) View.GONE else View.VISIBLE
-        selectTitle.text = getString(R.string.selected_count, selected.size)
+        selectTitle.text = getString(R.string.selected_count, countSelected)
         adapter.notifyDataSetChanged()
     }
 
@@ -453,6 +455,7 @@ class MainActivity : SahlActivity() {
     private fun bulkHide() {
         val list = selectedPeople(); if (list.isEmpty()) return
         for (p in list) Vault.set(this, p.lookup, true)
+        hiddenCache = Vault.hidden(this)
         exitSelect(); buildTop(); filter(); FavWidget.refresh(this)
     }
 
@@ -490,13 +493,19 @@ class MainActivity : SahlActivity() {
             title = getString(R.string.choose_groups),
             items = titles,
             onItem = { i ->
-                val gIds = groups[titles[i]] ?: return@sahlAlertDialog
-                val gid = gIds.firstOrNull() ?: return@sahlAlertDialog
+                val title = titles[i]
+                val gIds = groups[title] ?: return@sahlAlertDialog
                 runBg({
+                    val groupAccounts = HashMap<Account, Long>()
+                    for (gid in gIds) Repo.accountOfGroup(this, gid)?.let { acc -> groupAccounts[acc] = gid }
                     for (p in list) {
                         val f = Repo.full(this, p.id, true) ?: continue
+                        val targetGid = groupAccounts[f.account]
+                            ?: Repo.groupsFor(this, f.account).firstOrNull { it.title == title }?.id
+                            ?: Repo.createGroup(this, f.account, title)
+                            ?: continue
                         Repo.save(this, f.rawId, f.account, f.name, f.phones, f.emails, f.birthday, f.company,
-                            f.note, f.groupIds + gid, null, f.otherRawIds, f.jobTitle, f.nickname, f.address, f.website, f.events)
+                            f.note, f.groupIds + targetGid, null, f.otherRawIds, f.jobTitle, f.nickname, f.address, f.website, f.events)
                     }
                 }) { exitSelect(); load() }
             },
@@ -523,6 +532,7 @@ class MainActivity : SahlActivity() {
                 Repo.delete(this, p.id, p.lookup)
             }
             Sahl.announce(this, Sahl.EVENT_CONTACTS_CHANGED)
+            FavWidget.refresh(this)
             trashed
         }) { trashed ->
             exitSelect(); load()
@@ -544,6 +554,7 @@ class MainActivity : SahlActivity() {
         if (items.isEmpty()) return
         runBg({
             for (item in items) TrashStore.restore(this, item)
+            FavWidget.refresh(this)
         }) { toast(R.string.restored); load() }
     }
 
@@ -620,6 +631,7 @@ class MainActivity : SahlActivity() {
             } else { outer = convertView as LinearLayout; h = reuse }
 
             h.bound = p
+            h.swipe.resetSwipe()
             val showHead = query.isBlank() && (position == 0 || shown[position - 1].section != p.section)
             h.head.visibility = if (showHead) View.VISIBLE else View.GONE
             h.head.text = p.section
@@ -640,9 +652,23 @@ class MainActivity : SahlActivity() {
                 h.star.setImageResource(R.drawable.ic_star)
                 h.star.imageTintList = goldTint
             }
-            h.lock.visibility = if (Vault.isHidden(this@MainActivity, p.lookup)) View.VISIBLE else View.GONE
+            h.lock.visibility = if (p.lookup.isNotEmpty() && p.lookup in hiddenCache) View.VISIBLE else View.GONE
             Thumbs.load(this@MainActivity, p.photo, h.iv, h.letter)
             return outer
         }
+    }
+}
+
+/** Un-gated trampoline so pinned home-screen shortcuts work from any launcher without SecurityException. */
+class ShortcutTrampolineActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val id = intent.getLongExtra("id", 0L).takeIf { it != 0L }
+            ?: intent.getStringExtra("id")?.toLongOrNull()
+            ?: 0L
+        if (id > 0L) {
+            startActivity(Intent(this, DetailActivity::class.java).putExtra("id", id))
+        }
+        finish()
     }
 }

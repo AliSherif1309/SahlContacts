@@ -208,4 +208,10 @@
     <string name="incoming_number_label">Incoming number</string>
     <string name="new_number_added">New number — ready to save</string>
     <string name="number_already_saved">Already saved on this contact</string>
+    <string name="remove_photo">Remove photo</string>
+    <string name="checked_in_today">Checked in today</string>
+    <string name="checkin_saved">Check-in recorded ✓</string>
+    <string name="block_number">Block number</string>
+    <string name="unblock_number">Unblock number</string>
+    <string name="imported_count">Imported %1$d contacts</string>
 </resources>

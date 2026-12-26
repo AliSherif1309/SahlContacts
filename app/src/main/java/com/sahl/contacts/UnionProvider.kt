@@ -11,6 +11,7 @@ import android.provider.ContactsContract.PhoneLookup
  * Sahl Union — lets other Sahl apps (same signing key only) ask Sahl Contacts:
  *   content://com.sahl.contacts.union/lookup/<number>  -> name, lookup, photo, starred
  *   content://com.sahl.contacts.union/favorites          -> id, name, number, photo
+ *   content://com.sahl.contacts.union/vips               -> lookup, name, phone, cadence_days, last_contact_ms, enabled_at_ms
  */
 class UnionProvider : ContentProvider() {
     override fun onCreate() = true
@@ -33,8 +34,17 @@ class UnionProvider : ContentProvider() {
                 }
                 "favorites" -> {
                     val out = MatrixCursor(arrayOf("id", "name", "number", "photo"))
-                    val hidden = Vault.hidden(c)
-                    for (p in Repo.list(c)) if (p.starred && p.lookup !in hidden) out.addRow(arrayOf(p.id, p.name, p.numbers.firstOrNull(), p.photo))
+                    val hidden = if (Vault.unlocked()) emptySet() else Vault.hidden(c)
+                    for (p in Repo.favorites(c, hidden)) out.addRow(arrayOf(p.id, p.name, p.numbers.firstOrNull(), p.photo))
+                    out
+                }
+                "vips" -> {
+                    val out = MatrixCursor(arrayOf("lookup", "name", "phone", "cadence_days", "last_contact_ms", "enabled_at_ms"))
+                    val hidden = if (Vault.unlocked()) emptySet() else Vault.hidden(c)
+                    for (v in KeepInTouch.listVips(c)) {
+                        if (v.lookup in hidden) continue
+                        out.addRow(arrayOf<Any?>(v.lookup, v.name, v.phone, v.cadenceDays, v.lastContactMs, v.enabledAtMs))
+                    }
                     out
                 }
                 "hidden" -> {
@@ -49,11 +59,12 @@ class UnionProvider : ContentProvider() {
                     val words = Norm.text(q).split(' ').filter { it.isNotBlank() }
                     val dq = Norm.digits(q)
                     if (words.isEmpty()) return out
-                    val hidden = Vault.hidden(c)
+                    val hidden = if (Vault.unlocked()) emptySet() else Vault.hidden(c)
                     for (p in Repo.list(c)) {
                         if (out.count >= 15) break
                         if (p.lookup in hidden) continue
-                        if (words.all { p.key.contains(it) } || (dq.length >= 3 && p.digits.contains(dq)))
+                        val matchedText = words.all { w -> p.key.contains(w) || p.searchBlob.contains(w) }
+                        if (matchedText || (dq.length >= 3 && p.digits.contains(dq)))
                             out.addRow(arrayOf<Any>("contact", p.name, p.numbers.firstOrNull() ?: "", 0L, "com.sahl.contacts.action.OPEN", "id", p.id.toString(), c.packageName))
                     }
                     out
@@ -81,14 +92,7 @@ class UnionProvider : ContentProvider() {
                 "append_note" -> {
                     val id = uri.pathSegments.getOrNull(1)?.toLongOrNull() ?: return 0
                     val added = values?.getAsString("note")?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
-                    val f = Repo.full(c, id, true) ?: return 0
-                    val merged = listOfNotNull(f.note?.takeIf { it.isNotBlank() }, added).joinToString("\n")
-                    val savedId = Repo.save(
-                        c, f.rawId, f.account, f.name, f.phones, f.emails,
-                        f.birthday, f.company, merged, f.groupIds, null,
-                        f.otherRawIds, f.jobTitle, f.nickname, f.address, f.website, f.events
-                    )
-                    if (savedId != null) 1 else 0
+                    if (Repo.appendNote(c, id, added)) 1 else 0
                 }
                 else -> 0
             }

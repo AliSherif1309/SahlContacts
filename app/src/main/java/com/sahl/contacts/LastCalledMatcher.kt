@@ -96,6 +96,15 @@ object LastCalledMatcher {
         return 0
     }
 
+    /**
+     * Country-code-aware canonical key for deduplicating numbers without collapsing
+     * two different countries that happen to share the same trailing 8 digits.
+     */
+    fun canonicalKey(raw: String, defaultCc: String = "974"): String {
+        val n = normalize(raw, defaultCc) ?: return ""
+        return n.canonicalIntl ?: n.rawDigits
+    }
+
     fun numbersMatch(savedNumber: String, callNumber: String, defaultCc: String = "974"): Boolean {
         val a = normalize(savedNumber, defaultCc) ?: return false
         val b = normalize(callNumber, defaultCc) ?: return false

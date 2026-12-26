@@ -77,10 +77,15 @@ object Vault {
 
 /** Daily birthday check at about 9 AM. */
 object Birthdays {
+    const val ACTION_DAILY_CHECK = "com.sahl.contacts.ACTION_DAILY_CHECK"
+
     fun schedule(c: Context) {
         val am = c.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(c, 7, Intent(c, BirthdayReceiver::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pi = PendingIntent.getBroadcast(
+            c, 7,
+            Intent(c, BirthdayReceiver::class.java).setAction(ACTION_DAILY_CHECK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         var t = ZonedDateTime.now().withHour(9).withMinute(0).withSecond(0)
         if (t.isBefore(ZonedDateTime.now())) t = t.plusDays(1)
         am.setInexactRepeating(AlarmManager.RTC_WAKEUP, t.toInstant().toEpochMilli(), AlarmManager.INTERVAL_DAY, pi)
@@ -106,14 +111,16 @@ object Birthdays {
 
 class BirthdayReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        val action = intent.action
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             Birthdays.schedule(ctx); FavWidget.refresh(ctx); return
         }
+        if (action != Birthdays.ACTION_DAILY_CHECK) return
         Updater.dailyCheck(ctx)
-        AutoBackup.runIfDue(ctx)
         val pending = goAsync()
         Thread {
             try {
+                try { AutoBackup.runIfDue(ctx, blocking = true) } catch (e: Exception) { }
                 try { KeepInTouch.checkOverdue(ctx) } catch (e: Exception) { }
                 if (!Birthdays.enabled(ctx)) return@Thread
                 val c = Sahl.wrap(ctx)
@@ -214,8 +221,8 @@ class FavWidget : AppWidgetProvider() {
             val ids = mgr.getAppWidgetIds(ComponentName(app, FavWidget::class.java))
             if (ids.isEmpty()) return
             Sahl.bg {
-                val hidden = Vault.hidden(app)
-                val favs = try { Repo.list(app).filter { it.starred && it.lookup !in hidden }.take(8) }
+                val hidden = if (Vault.unlocked()) emptySet() else Vault.hidden(app)
+                val favs = try { Repo.favorites(app, hidden, limit = 8) }
                 catch (_: Exception) { emptyList() }
                 val action = Sahl.prefs(app).getString("widget_action", "call") ?: "call"
                 val cc = Sahl.countryCode(app)
@@ -277,13 +284,13 @@ class FavWidget : AppWidgetProvider() {
 
 /** Finds and links duplicate contacts (Android's own non-destructive "link" merge). */
 object Dupes {
-    fun find(people: List<Person>): List<List<Person>> {
+    fun find(people: List<Person>, defaultCc: String = "974"): List<List<Person>> {
         val parent = IntArray(people.size) { it }
         fun root(i: Int): Int { var x = i; while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
         fun join(a: Int, b: Int) { parent[root(a)] = root(b) }
         val byKey = HashMap<String, Int>()
         people.forEachIndexed { i, p ->
-            val keys = p.numbers.map { "t" + Norm.phoneKey(it) }.filter { it.length >= 8 } +
+            val keys = p.numbers.map { "t" + LastCalledMatcher.canonicalKey(it, defaultCc) }.filter { it.length >= 8 } +
                 (if (p.key.any { ch -> ch.isLetter() }) listOf("n" + p.key.trim()) else emptyList())
             for (k in keys) { val j = byKey[k]; if (j == null) byKey[k] = i else join(i, j) }
         }
