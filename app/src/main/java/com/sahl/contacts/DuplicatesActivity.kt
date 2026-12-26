@@ -85,11 +85,11 @@ class DuplicatesActivity : SahlActivity() {
         load()
     }
 
-    private fun isSafeGroup(g: List<Person>): Boolean {
+    private fun isSafeGroup(g: List<Person>, cc: String): Boolean {
         val seen = HashMap<String, Int>()
         for (p in g) for (n in p.numbers) {
-            val k = Norm.phoneKey(n)
-            if (k.length >= 8) {
+            val k = LastCalledMatcher.canonicalKey(n, cc)
+            if (k.length >= 7) {
                 val c = (seen[k] ?: 0) + 1
                 if (c >= 2) return true
                 seen[k] = c
@@ -103,12 +103,13 @@ class DuplicatesActivity : SahlActivity() {
         listView.visibility = View.GONE
         emptyView.visibility = View.GONE
         loadingView.visibility = View.VISIBLE
+        val cc = Sahl.countryCode(this)
         runBg(
             work = {
-                val hidden = Vault.hidden(this)
+                val hidden = if (Vault.unlocked()) emptySet() else Vault.hidden(this)
                 val all = try { Repo.list(this).filter { it.lookup !in hidden } } catch (_: Exception) { emptyList() }
-                val groups = try { Dupes.find(all) } catch (_: Exception) { emptyList() }
-                val safe = groups.filter { isSafeGroup(it) }
+                val groups = try { Dupes.find(all, cc) } catch (_: Exception) { emptyList() }
+                val safe = groups.filter { isSafeGroup(it, cc) }
                 val noNum = all.filter { it.numbers.isEmpty() }
                 ScanResult(groups, safe, noNum)
             },
@@ -158,8 +159,9 @@ class DuplicatesActivity : SahlActivity() {
         }
 
         val rows = ArrayList<Row>()
+        val cc = Sahl.countryCode(this)
         for (g in res.groups) {
-            val combined = g.flatMap { it.numbers }.distinctBy { Norm.phoneKey(it) }.joinToString("  ·  ")
+            val combined = g.flatMap { it.numbers }.distinctBy { LastCalledMatcher.canonicalKey(it, cc) }.joinToString("  ·  ")
             rows.add(Row.GroupRow(g, combined))
         }
         if (res.noNum.isNotEmpty()) {

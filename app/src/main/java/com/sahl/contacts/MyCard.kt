@@ -49,17 +49,33 @@ object MyCardStore {
         Sahl.prefs(c).edit().putString("my_card", j.toString()).apply()
     }
 
+    private fun esc(s: String): String = s
+        .replace("\\", "\\\\")
+        .replace("\r\n", "\\n")
+        .replace("\r", "\\n")
+        .replace("\n", "\\n")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+
     fun vcard(d: MyCardData): String = buildString {
+        val fn = d.name.trim().ifBlank { "My Card" }
+        val parts = fn.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val nField = if (parts.size >= 2) {
+            "${esc(parts.last())};${esc(parts.dropLast(1).joinToString(" "))};;;"
+        } else {
+            ";${esc(fn)};;;"
+        }
         appendLine("BEGIN:VCARD")
         appendLine("VERSION:3.0")
-        appendLine("FN:${d.name.ifBlank { "My Card" }}")
-        if (d.sCompany && d.company.isNotBlank()) appendLine("ORG:${d.company}")
-        if (d.sCompany && d.jobTitle.isNotBlank()) appendLine("TITLE:${d.jobTitle}")
-        if (d.sPersonal && d.personal.isNotBlank()) appendLine("TEL;TYPE=CELL:${d.personal}")
-        if (d.sWork && d.work.isNotBlank()) appendLine("TEL;TYPE=WORK:${d.work}")
-        if (d.sEmail && d.email.isNotBlank()) appendLine("EMAIL:${d.email}")
-        if (d.sWebsite && d.website.isNotBlank()) appendLine("URL:${d.website}")
-        if (d.sAddress && d.address.isNotBlank()) appendLine("ADR:;;${d.address};;;;")
+        appendLine("N:$nField")
+        appendLine("FN:${esc(fn)}")
+        if (d.sCompany && d.company.isNotBlank()) appendLine("ORG:${esc(d.company.trim())}")
+        if (d.sCompany && d.jobTitle.isNotBlank()) appendLine("TITLE:${esc(d.jobTitle.trim())}")
+        if (d.sPersonal && d.personal.isNotBlank()) appendLine("TEL;TYPE=CELL:${esc(d.personal.trim())}")
+        if (d.sWork && d.work.isNotBlank()) appendLine("TEL;TYPE=WORK:${esc(d.work.trim())}")
+        if (d.sEmail && d.email.isNotBlank()) appendLine("EMAIL:${esc(d.email.trim())}")
+        if (d.sWebsite && d.website.isNotBlank()) appendLine("URL:${esc(d.website.trim())}")
+        if (d.sAddress && d.address.isNotBlank()) appendLine("ADR:;;${esc(d.address.trim())};;;;")
         append("END:VCARD")
     }
 
@@ -330,26 +346,69 @@ class MyCardActivity : SahlActivity() {
             setPadding(px(18), px(24), px(18), px(24))
             addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         }
+        val basePadL = wrap.paddingLeft
+        val basePadT = wrap.paddingTop
+        val basePadR = wrap.paddingRight
+        val basePadB = wrap.paddingBottom
+        wrap.setOnApplyWindowInsetsListener { v, insets ->
+            val (il, it, ir, ib) = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val ins = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout() or
+                        android.view.WindowInsets.Type.ime()
+                )
+                intArrayOf(ins.left, ins.top, ins.right, ins.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            v.setPadding(basePadL + il, basePadT + it, basePadR + ir, basePadB + ib)
+            insets
+        }
         dialog.setContentView(wrap)
         dialog.window?.let { w ->
             w.setBackgroundDrawable(ColorDrawable(0))
-            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             w.setGravity(Gravity.CENTER)
+            @Suppress("DEPRECATION")
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (android.os.Build.VERSION.SDK_INT in 30..34) {
+                @Suppress("DEPRECATION")
+                w.setDecorFitsSystemWindows(false)
+            }
         }
         dialog.show()
+        wrap.requestApplyInsets()
     }
 }
 
 /** Serves generated .vcf files from cacheDir/vcf/ for sharing. */
 class VcfProvider : ContentProvider() {
     override fun onCreate() = true
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+    private fun resolveFile(uri: Uri): File? {
         val c = context ?: return null
         val name = uri.lastPathSegment?.takeIf { it.endsWith(".vcf") && !it.contains('/') && !it.contains("..") } ?: return null
         val f = File(File(c.cacheDir, "vcf"), name)
-        return if (f.exists()) ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY) else null
+        return if (f.exists()) f else null
     }
-    override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? = null
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+        val f = resolveFile(uri) ?: return null
+        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+    override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? {
+        val f = resolveFile(u) ?: return null
+        val cols = p ?: arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+        val cursor = android.database.MatrixCursor(cols, 1)
+        val row = cols.map { col ->
+            when (col) {
+                android.provider.OpenableColumns.DISPLAY_NAME -> f.name
+                android.provider.OpenableColumns.SIZE -> f.length()
+                else -> null
+            }
+        }.toTypedArray()
+        cursor.addRow(row)
+        return cursor
+    }
     override fun getType(u: Uri): String = "text/x-vcard"
     override fun insert(u: Uri, v: ContentValues?): Uri? = null
     override fun delete(u: Uri, s: String?, a: Array<out String>?) = 0

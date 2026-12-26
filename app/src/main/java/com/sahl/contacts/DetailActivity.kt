@@ -30,6 +30,8 @@ class DetailActivity : SahlActivity() {
     private var id = 0L
     private var showAll = false
     private lateinit var root: LinearLayout
+    private var currentStarred = false
+    private var starBtnIcon: ImageView? = null
 
     private data class Loaded(
         val full: Full?,
@@ -84,13 +86,22 @@ class DetailActivity : SahlActivity() {
         lastCalled: LastCalledMatcher.LastCalledMatch?
     ) {
         root.removeAllViews()
+        currentStarred = f.starred
+        val starBtn = iconButton(
+            if (currentStarred) R.drawable.ic_star else R.drawable.ic_star_border,
+            0, col(R.color.text), 44, 22
+        ) {
+            val next = !currentStarred
+            currentStarred = next
+            starBtnIcon?.setImageResource(if (next) R.drawable.ic_star else R.drawable.ic_star_border)
+            runBg {
+                Repo.setStar(this, f.id, next)
+                FavWidget.refresh(this)
+            }
+        }
+        starBtnIcon = starBtn.getChildAt(0) as? ImageView
         root.addView(header("", true, listOf(
-            (if (f.starred) R.drawable.ic_star else R.drawable.ic_star_border) to {
-                runBg(
-                    work = { Repo.setStar(this, f.id, !f.starred); FavWidget.refresh(this) },
-                    onUi = { load() }
-                )
-            },
+            starBtn to {},
             R.drawable.ic_edit to { startActivity(Intent(this, EditActivity::class.java).putExtra("id", f.id)) },
             R.drawable.ic_more to { menu(f) }
         )))
@@ -198,18 +209,19 @@ class DetailActivity : SahlActivity() {
             actions.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val lastCalledLabel = lastCalled?.let { LastCalledMatcher.formatLabel(this, it.date) }
-        action(R.drawable.ic_call, R.string.call, first != null) { Union.call(this, first!!) }
-        action(R.drawable.ic_chat, R.string.message, first != null) { Union.sms(this, first!!) }
-        action(R.drawable.ic_whatsapp, R.string.whatsapp, first != null) {
-            if (f.phones.size == 1) Actions.whatsapp(this, first!!)
+        fun heroPhoneAction(titleRes: Int, iconRes: Int, go: (String) -> Unit) {
+            if (f.phones.size == 1) go(first!!)
             else numberSheet(
-                title = getString(R.string.whatsapp),
-                iconRes = R.drawable.ic_whatsapp,
-                items = f.phones.map { p -> "${p.number} · ${typeLabel(p.type)}" to { Actions.whatsapp(this, p.number) } },
+                title = getString(titleRes),
+                iconRes = iconRes,
+                items = f.phones.map { p -> "${p.number} · ${typeLabel(p.type)}" to { go(p.number) } },
                 highlightedIndex = lastCalled?.index ?: -1,
                 highlightLabel = lastCalledLabel
             )
         }
+        action(R.drawable.ic_call, R.string.call, first != null) { heroPhoneAction(R.string.call, R.drawable.ic_call) { Union.call(this, it) } }
+        action(R.drawable.ic_chat, R.string.message, first != null) { heroPhoneAction(R.string.message, R.drawable.ic_chat) { Union.sms(this, it) } }
+        action(R.drawable.ic_whatsapp, R.string.whatsapp, first != null) { heroPhoneAction(R.string.whatsapp, R.drawable.ic_whatsapp) { Actions.whatsapp(this, it) } }
         action(R.drawable.ic_mail, R.string.email, f.emails.isNotEmpty()) {
             if (f.emails.size == 1) Actions.email(this, f.emails[0])
             else sheet(getString(R.string.email), f.emails.map { e ->
@@ -317,7 +329,7 @@ class DetailActivity : SahlActivity() {
         }
 
         // ── Keep-in-Touch Cadence Card ──
-        val kitDays = KeepInTouch.cadence(this, f.id)
+        val kitDays = KeepInTouch.cadence(this, f.lookup, f.id)
         val kitLabel = getString(when (kitDays) {
             7 -> R.string.checkin_weekly
             14 -> R.string.checkin_biweekly
@@ -327,6 +339,15 @@ class DetailActivity : SahlActivity() {
         val kitCard = section(body)
         val (kitRow, _) = pickerRow(getString(R.string.keep_in_touch), kitLabel) { pickKeepInTouch(f) }
         kitCard.addView(kitRow)
+        if (kitDays > 0) {
+            kitCard.addView(
+                pillButton(getString(R.string.checked_in_today), PillStyle.TONAL, R.drawable.ic_check) {
+                    KeepInTouch.checkInNow(this, f.lookup, f.id)
+                    toast(R.string.checkin_saved)
+                },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) }
+            )
+        }
 
         // ── Unified Sahl Phone + Messages Timeline Card ──
         data class Ev(val date: Long, val icon: Int, val color: Int, val title: String, val detail: String, val go: (() -> Unit)?)
@@ -518,8 +539,39 @@ class DetailActivity : SahlActivity() {
         if (Build.VERSION.SDK_INT >= 26) {
             items.add(Triple(R.drawable.ic_person_add, getString(R.string.pin_home)) { pinShortcut(f) })
         }
+        val firstNum = f.phones.firstOrNull()?.number
+        if (firstNum != null) {
+            val isBlocked = try {
+                android.provider.BlockedNumberContract.canCurrentUserBlockNumbers(this) &&
+                    android.provider.BlockedNumberContract.isBlocked(this, firstNum)
+            } catch (_: Exception) { false }
+            items.add(Triple(R.drawable.ic_block, getString(if (isBlocked) R.string.unblock_number else R.string.block_number)) {
+                toggleBlock(firstNum, isBlocked)
+            })
+        }
         items.add(Triple(R.drawable.ic_delete, getString(R.string.delete)) { confirmDelete(f) })
         sheet(f.name, items)
+    }
+
+    private fun toggleBlock(number: String, currentlyBlocked: Boolean) {
+        try {
+            if (android.provider.BlockedNumberContract.canCurrentUserBlockNumbers(this)) {
+                if (currentlyBlocked) {
+                    android.provider.BlockedNumberContract.unblock(this, number)
+                } else {
+                    val cv = android.content.ContentValues().apply {
+                        put(android.provider.BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER, number)
+                    }
+                    contentResolver.insert(android.provider.BlockedNumberContract.BlockedNumbers.CONTENT_URI, cv)
+                }
+                toast(R.string.saved)
+                return
+            }
+        } catch (_: Exception) { }
+        try {
+            val tm = getSystemService(android.telecom.TelecomManager::class.java)
+            tm?.createManageBlockedNumbersIntent()?.let { startActivity(it) }
+        } catch (_: Exception) { }
     }
 
     private fun pickKeepInTouch(f: Full) {
@@ -529,9 +581,9 @@ class DetailActivity : SahlActivity() {
             "14" to getString(R.string.checkin_biweekly),
             "30" to getString(R.string.checkin_monthly)
         )
-        val cur = KeepInTouch.cadence(this, f.id).toString()
+        val cur = KeepInTouch.cadence(this, f.lookup, f.id).toString()
         choiceSheet(getString(R.string.keep_in_touch), opts, cur) { v, _ ->
-            KeepInTouch.setCadence(this, f.id, v.toIntOrNull() ?: 0)
+            KeepInTouch.setCadence(this, f.lookup, f.id, v.toIntOrNull() ?: 0)
             load()
         }
     }
@@ -540,7 +592,9 @@ class DetailActivity : SahlActivity() {
         if (Build.VERSION.SDK_INT < 26) return
         val sm = getSystemService(android.content.pm.ShortcutManager::class.java) ?: return
         if (!sm.isRequestPinShortcutSupported) return
-        val launch = Intent(this, DetailActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("id", f.id)
+        val launch = Intent(this, ShortcutTrampolineActivity::class.java)
+            .setAction(Intent.ACTION_VIEW)
+            .putExtra("id", f.id)
         val ic = android.graphics.drawable.Icon.createWithResource(this, R.mipmap.ic_launcher)
         val info = android.content.pm.ShortcutInfo.Builder(this, "contact_${f.id}")
             .setShortLabel(f.name.take(20))

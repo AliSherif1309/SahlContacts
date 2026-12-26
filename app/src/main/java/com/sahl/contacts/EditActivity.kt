@@ -38,6 +38,7 @@ class EditActivity : SahlActivity() {
     private var birthday: String? = null
     private var groupIds = mutableSetOf<Long>()
     private var photo: ByteArray? = null
+    private var removePhoto = false
     private var saving = false
 
     private lateinit var body: LinearLayout
@@ -55,6 +56,7 @@ class EditActivity : SahlActivity() {
     private lateinit var bdayClearBtn: View
     private lateinit var groupChipsRow: LinearLayout
     private lateinit var photoView: ImageView
+    private lateinit var removePhotoBtn: View
     private lateinit var accountBox: LinearLayout
     private lateinit var savePill: TextView
 
@@ -136,12 +138,31 @@ class EditActivity : SahlActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = px(4)
         })
-        body.addView(
+        val photoActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        photoActions.addView(
             pillButton(getString(R.string.change_photo), PillStyle.TONAL) { pickPhoto() }.apply {
                 minHeight = px(36)
                 textSize = 13f
                 setPadding(px(16), px(6), px(16), px(6))
             },
+            LinearLayout.LayoutParams(-2, -2)
+        )
+        removePhotoBtn = pillButton(getString(R.string.remove_photo), PillStyle.OUTLINED, danger = true) {
+            photo = null
+            removePhoto = true
+            clearPhotoUi()
+        }.apply {
+            minHeight = px(36)
+            textSize = 13f
+            setPadding(px(14), px(6), px(14), px(6))
+            visibility = View.GONE
+        }
+        photoActions.addView(removePhotoBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8) })
+        body.addView(
+            photoActions,
             LinearLayout.LayoutParams(-2, -2).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = px(8)
@@ -447,7 +468,11 @@ class EditActivity : SahlActivity() {
             background = round(col(R.color.tonal), 14f, col(R.color.line))
             setPadding(px(14), px(11), px(14), px(11))
             setOnClickListener {
-                val d = try { LocalDate.parse(curDate) } catch (_: Exception) { LocalDate.now() }
+                val parsed = Norm.parseDate(curDate)
+                val d = try {
+                    if (parsed != null) LocalDate.of(parsed.first ?: LocalDate.now().year, parsed.second, parsed.third)
+                    else LocalDate.parse(curDate)
+                } catch (_: Exception) { LocalDate.now() }
                 DatePickerDialog(this@EditActivity, { _, y, m, day ->
                     curDate = LocalDate.of(y, m + 1, day).toString()
                     text = curDate
@@ -475,9 +500,14 @@ class EditActivity : SahlActivity() {
             bdayLabel.setTextColor(col(R.color.sub))
             bdayClearBtn.visibility = View.GONE
         } else {
-            bdayLabel.text = try {
-                LocalDate.parse(if (b.startsWith("--")) "2000" + b.drop(1) else b).toString()
-            } catch (_: Exception) { b }
+            val parsed = Norm.parseDate(b)
+            bdayLabel.text = if (parsed != null) {
+                try {
+                    val d = LocalDate.of(parsed.first ?: 2000, parsed.second, parsed.third)
+                    val pat = if (parsed.first == null) "d MMMM" else "d MMMM yyyy"
+                    d.format(java.time.format.DateTimeFormatter.ofPattern(pat, resources.configuration.locales[0]))
+                } catch (_: Exception) { b }
+            } else b
             bdayLabel.setTextColor(col(R.color.text))
             bdayClearBtn.visibility = View.VISIBLE
         }
@@ -711,6 +741,7 @@ class EditActivity : SahlActivity() {
             onUi = { result ->
                 if (result != null) {
                     photo = result.first
+                    removePhoto = false
                     showPhoto(result.second)
                 }
             }
@@ -721,6 +752,14 @@ class EditActivity : SahlActivity() {
         photoView.setPadding(0, 0, 0, 0)
         photoView.imageTintList = null
         photoView.setImageBitmap(b)
+        removePhotoBtn.visibility = View.VISIBLE
+    }
+
+    private fun clearPhotoUi() {
+        photoView.setPadding(px(22), px(22), px(22), px(22))
+        photoView.imageTintList = ColorStateList.valueOf(col(R.color.emerald))
+        photoView.setImageResource(R.drawable.ic_person)
+        removePhotoBtn.visibility = View.GONE
     }
 
     private fun save() {
@@ -743,7 +782,8 @@ class EditActivity : SahlActivity() {
         if (name.isBlank() && phones.isEmpty()) { toast(R.string.name_required); return }
         saving = true
         savePill.isEnabled = false
-        val acc = account; val raw = rawId; val otherRaws = otherRawIds; val bd = birthday; val gids = groupIds.toSet(); val ph = photo
+        val acc = account; val raw = rawId; val otherRaws = otherRawIds; val bd = birthday; val gids = groupIds.toSet()
+        val ph = photo; val dropPhoto = removePhoto
         val company = companyEt.text.toString(); val note = noteEt.text.toString()
         val jobTitle = jobTitleEt.text.toString(); val nickname = nicknameEt.text.toString()
         val address = addressEt.text.toString(); val website = websiteEt.text.toString()
@@ -751,7 +791,7 @@ class EditActivity : SahlActivity() {
             work = {
                 Repo.save(
                     this, raw, acc, name, phones, emails, bd, company, note, gids, ph, otherRaws,
-                    jobTitle, nickname, address, website, events
+                    jobTitle, nickname, address, website, events, removePhoto = dropPhoto
                 )
             },
             onUi = { id ->

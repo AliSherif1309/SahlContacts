@@ -33,17 +33,17 @@ class InsertOrEditActivity : SahlActivity() {
     companion object {
         private const val REQ_CONTACTS = 41
         private const val REQ_EDIT = 42
-
-        // Sahl signature dark emerald & gold palette
-        private const val COLOR_BG = 0xFF091E18.toInt()
-        private const val COLOR_SURFACE = 0xFF0E2A22.toInt()
-        private const val COLOR_TONAL = 0xFF153B30.toInt()
-        private const val COLOR_LINE = 0xFF214A3E.toInt()
-        private const val COLOR_GOLD = 0xFFE5BC54.toInt()
-        private const val COLOR_TEXT = 0xFFF3F6F4.toInt()
-        private const val COLOR_SUB = 0xFF9EB3AA.toInt()
-        private const val COLOR_RIPPLE = 0x33E5BC54
     }
+
+    private val colorBg get() = col(R.color.bg)
+    private val colorSurface get() = col(R.color.card)
+    private val colorTonal get() = col(R.color.tonal)
+    private val colorLine get() = col(R.color.line)
+    private val colorGold get() = col(R.color.gold)
+    private val colorEmerald get() = col(R.color.emerald)
+    private val colorText get() = col(R.color.text)
+    private val colorSub get() = col(R.color.sub)
+    private val colorRipple get() = col(R.color.ripple)
 
     private lateinit var incoming: InsertOrEditHelper.IncomingContactData
     private var allContacts: List<Person> = emptyList()
@@ -70,7 +70,7 @@ class InsertOrEditActivity : SahlActivity() {
 
     private fun sahlPress(v: View, radiusDp: Float = 18f) {
         v.foreground = RippleDrawable(
-            ColorStateList.valueOf(COLOR_RIPPLE),
+            ColorStateList.valueOf(colorRipple),
             null,
             sahlRound(0xFF000000.toInt(), radiusDp)
         )
@@ -82,13 +82,13 @@ class InsertOrEditActivity : SahlActivity() {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        systemBars(COLOR_BG, false)
+        systemBars(colorBg, !night)
 
         incoming = InsertOrEditHelper.fromIntent(intent)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(COLOR_BG)
+            setBackgroundColor(colorBg)
         }
 
         // Top bar (vector icons only, zero Unicode chrome)
@@ -97,12 +97,12 @@ class InsertOrEditActivity : SahlActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(px(10), px(12), px(16), px(10))
         }
-        topBar.addView(iconButton(R.drawable.ic_back, COLOR_SURFACE, COLOR_GOLD, 42, 20) {
+        topBar.addView(iconButton(R.drawable.ic_back, colorSurface, colorGold, 42, 20) {
             setResult(RESULT_CANCELED)
             finish()
         })
         topBar.addView(
-            text(getString(R.string.insert_or_edit_title), 20f, COLOR_TEXT, true).apply {
+            text(getString(R.string.insert_or_edit_title), 20f, colorText, true).apply {
                 setPaddingRelative(px(12), 0, px(8), 0)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -131,7 +131,7 @@ class InsertOrEditActivity : SahlActivity() {
 
         // Section label for existing contacts
         root.addView(
-            text(getString(R.string.pick_existing_contact), 13f, COLOR_GOLD, true).apply {
+            text(getString(R.string.pick_existing_contact), 13f, colorEmerald, true).apply {
                 setPaddingRelative(px(20), px(2), px(20), px(8))
             }
         )
@@ -150,16 +150,16 @@ class InsertOrEditActivity : SahlActivity() {
             gravity = Gravity.CENTER
             setPadding(px(28), px(36), px(28), px(32))
             visibility = View.GONE
-            addView(icon(R.drawable.ic_people, COLOR_GOLD, 52))
+            addView(icon(R.drawable.ic_people, colorEmerald, 52))
             addView(
-                text(getString(R.string.need_permission), 15f, COLOR_TEXT).apply {
+                text(getString(R.string.need_permission), 15f, colorText).apply {
                     gravity = Gravity.CENTER
                     setPadding(0, px(14), 0, px(18))
                 }
             )
-            val allowBtn = text(getString(R.string.allow), 14.5f, COLOR_BG, true).apply {
+            val allowBtn = text(getString(R.string.allow), 14.5f, 0xFFFFFFFF.toInt(), true).apply {
                 gravity = Gravity.CENTER
-                background = sahlRound(COLOR_GOLD, 24f)
+                background = sahlRound(colorEmerald, 24f)
                 setPadding(px(24), px(12), px(24), px(12))
                 setOnClickListener { askContactsPermission() }
             }
@@ -187,9 +187,9 @@ class InsertOrEditActivity : SahlActivity() {
             gravity = Gravity.CENTER
             visibility = View.GONE
             setPadding(px(24), px(24), px(24), px(24))
-            addView(icon(R.drawable.ic_search, COLOR_LINE, 52))
+            addView(icon(R.drawable.ic_search, colorLine, 52))
         }
-        emptyText = text("", 15f, COLOR_SUB).apply {
+        emptyText = text("", 15f, colorSub).apply {
             gravity = Gravity.CENTER
             setPadding(0, px(10), 0, 0)
         }
@@ -200,7 +200,7 @@ class InsertOrEditActivity : SahlActivity() {
         root.addView(contentBox, LinearLayout.LayoutParams(-1, 0, 1f))
 
         setContentView(root)
-        systemBars(COLOR_BG, false)
+        systemBars(colorBg, !night)
 
         if (crashOpen) return
         if (hasPermission()) loadContacts() else showPermissionPrompt()
@@ -213,7 +213,7 @@ class InsertOrEditActivity : SahlActivity() {
     private fun buildIncomingPreview(): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = sahlRound(COLOR_SURFACE, 18f, COLOR_LINE)
+            background = sahlRound(colorSurface, 18f, colorLine)
             setPadding(px(14), px(12), px(14), px(12))
         }
         if (incoming.phone.isNotEmpty()) {
@@ -221,13 +221,13 @@ class InsertOrEditActivity : SahlActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            phoneRow.addView(icon(R.drawable.ic_call, COLOR_GOLD, 18))
+            phoneRow.addView(icon(R.drawable.ic_call, colorEmerald, 18))
             val phoneCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPaddingRelative(px(10), 0, 0, 0)
             }
-            phoneCol.addView(text(getString(R.string.incoming_number_label), 11.5f, COLOR_SUB))
-            phoneCol.addView(text(incoming.phone, 16.5f, COLOR_TEXT, true).apply {
+            phoneCol.addView(text(getString(R.string.incoming_number_label), 11.5f, colorSub))
+            phoneCol.addView(text(incoming.phone, 16.5f, colorText, true).apply {
                 textDirection = View.TEXT_DIRECTION_LTR
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             })
@@ -241,9 +241,9 @@ class InsertOrEditActivity : SahlActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, if (card.childCount > 0) px(8) else 0, 0, 0)
             }
-            row.addView(icon(iconRes, COLOR_SUB, 16))
+            row.addView(icon(iconRes, colorSub, 16))
             row.addView(
-                text(value, 13.5f, COLOR_TEXT).apply {
+                text(value, 13.5f, colorText).apply {
                     setPaddingRelative(px(10), 0, 0, 0)
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
@@ -262,18 +262,18 @@ class InsertOrEditActivity : SahlActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = sahlRound(COLOR_SURFACE, 18f, COLOR_GOLD, 1.5f)
+            background = sahlRound(colorSurface, 18f, colorGold, 1.5f)
             setPadding(px(14), px(14), px(14), px(14))
             setOnClickListener { openCreateNew() }
         }
         sahlPress(row, 18f)
 
         val badge = FrameLayout(this).apply {
-            background = oval(COLOR_GOLD)
+            background = oval(colorEmerald)
             addView(
                 ImageView(this@InsertOrEditActivity).apply {
                     setImageResource(R.drawable.ic_person_add)
-                    imageTintList = ColorStateList.valueOf(COLOR_BG)
+                    imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
                 },
                 FrameLayout.LayoutParams(px(22), px(22), Gravity.CENTER)
             )
@@ -284,12 +284,12 @@ class InsertOrEditActivity : SahlActivity() {
             orientation = LinearLayout.VERTICAL
             setPaddingRelative(px(14), 0, px(8), 0)
         }
-        texts.addView(text(getString(R.string.create_new_contact), 16f, COLOR_TEXT, true))
-        texts.addView(text(getString(R.string.create_new_contact_sub), 12.5f, COLOR_SUB).apply {
+        texts.addView(text(getString(R.string.create_new_contact), 16f, colorText, true))
+        texts.addView(text(getString(R.string.create_new_contact_sub), 12.5f, colorSub).apply {
             setPadding(0, px(2), 0, 0)
         })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(icon(R.drawable.ic_add, COLOR_GOLD, 22))
+        row.addView(icon(R.drawable.ic_add, colorEmerald, 22))
         return row
     }
 
@@ -297,21 +297,21 @@ class InsertOrEditActivity : SahlActivity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = sahlRound(COLOR_SURFACE, 24f, COLOR_LINE)
+            background = sahlRound(colorSurface, 24f, colorLine)
             setPadding(px(14), 0, px(8), 0)
         }
-        box.addView(icon(R.drawable.ic_search, COLOR_GOLD, 20))
+        box.addView(icon(R.drawable.ic_search, colorEmerald, 20))
         val et = EditText(this).apply {
             hint = getString(R.string.search)
             textSize = 15.5f
             typeface = font
             isSingleLine = true
             background = null
-            setTextColor(COLOR_TEXT)
-            setHintTextColor(COLOR_SUB)
+            setTextColor(colorText)
+            setHintTextColor(colorSub)
             setPadding(px(10), px(12), px(10), px(12))
         }
-        val clearBtn = iconButton(R.drawable.ic_close, 0, COLOR_SUB, 34, 18) {
+        val clearBtn = iconButton(R.drawable.ic_close, 0, colorSub, 34, 18) {
             et.setText("")
         }.apply { visibility = View.GONE }
 
@@ -353,7 +353,10 @@ class InsertOrEditActivity : SahlActivity() {
         permBox.visibility = View.GONE
         contentBox.visibility = View.VISIBLE
         runBg(
-            work = { try { Repo.list(this) } catch (_: Exception) { emptyList() } },
+            work = {
+                val hidden = if (Vault.unlocked()) emptySet() else Vault.hidden(this)
+                try { Repo.list(this).filter { it.lookup !in hidden } } catch (_: Exception) { emptyList() }
+            },
             onUi = { contacts ->
                 allContacts = contacts
                 applyFilter()
@@ -412,7 +415,7 @@ class InsertOrEditActivity : SahlActivity() {
                 rootView = LinearLayout(this@InsertOrEditActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = sahlRound(COLOR_SURFACE, 16f, COLOR_LINE)
+                    background = sahlRound(colorSurface, 16f, colorLine)
                     setPadding(px(12), px(10), px(12), px(10))
                 }
                 sahlPress(rootView, 16f)
@@ -424,17 +427,17 @@ class InsertOrEditActivity : SahlActivity() {
                     orientation = LinearLayout.VERTICAL
                     setPaddingRelative(px(12), 0, px(8), 0)
                 }
-                val nameTv = text("", 15.5f, COLOR_TEXT, true).apply {
+                val nameTv = text("", 15.5f, colorText, true).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }
-                val subTv = text("", 13f, COLOR_SUB).apply {
+                val subTv = text("", 13f, colorSub).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     textDirection = View.TEXT_DIRECTION_LTR
                     textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 }
-                val matchTv = text("", 12f, COLOR_GOLD).apply {
+                val matchTv = text("", 12f, colorEmerald).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     visibility = View.GONE
@@ -443,7 +446,7 @@ class InsertOrEditActivity : SahlActivity() {
                 col.addView(subTv)
                 col.addView(matchTv)
                 rootView.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-                rootView.addView(icon(R.drawable.ic_add, COLOR_GOLD, 20))
+                rootView.addView(icon(R.drawable.ic_add, colorEmerald, 20))
 
                 val wrap = LinearLayout(this@InsertOrEditActivity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -461,9 +464,9 @@ class InsertOrEditActivity : SahlActivity() {
 
         private fun bind(view: View, h: RowHolder, p: Person): View {
             h.card.setOnClickListener { openExisting(p) }
-            h.avFrame.background = oval(COLOR_TONAL)
+            h.avFrame.background = oval(colorTonal)
             h.avLetter.text = p.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: ""
-            h.avLetter.setTextColor(COLOR_GOLD)
+            h.avLetter.setTextColor(colorEmerald)
             Thumbs.load(this@InsertOrEditActivity, p.photo, h.avImage, h.avLetter)
 
             h.nameTv.text = p.name
